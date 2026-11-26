@@ -47,17 +47,17 @@ export default function App() {
         <div className="header-actions">
           <span
             className="collaboration-status"
-            title="Server-side teammate simulation is not synchronized with the displayed table"
+            title="Stage saves use the in-memory API. Teammate updates sync into the workspace only when a save detects a conflict."
           >
             <Activity size={14} aria-hidden="true" />
             <span className="status-indicator" />
-            Simulation only
+            API saves · sync pending
           </span>
           <button
             className="button button-secondary header-button"
             ref={simulatorButtonRef}
             type="button"
-            title="Configure the in-memory fake server; changes are not synchronized with the displayed table"
+            title="Configure latency, failures, offline mode and teammate changes for in-memory API saves"
             onClick={() => setSimulatorOpen(true)}
           >
             <SlidersHorizontal size={15} aria-hidden="true" />

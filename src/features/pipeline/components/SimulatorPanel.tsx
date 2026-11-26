@@ -138,9 +138,9 @@ export default function SimulatorPanel({ onClose }: SimulatorPanelProps) {
         <div className="simulator-notice" id="simulator-notice" role="note">
           <Activity size={16} aria-hidden="true" />
           <p>
-            Controls operate on the in-memory fake server. The displayed table
-            does not sync with server changes yet; save controls take effect
-            when stage editing is connected.
+            Table stage changes use this in-memory API. Successful saves update
+            the workspace; teammate updates are merged when a save detects a
+            conflict. Full background synchronization is not connected.
           </p>
         </div>
 
@@ -374,7 +374,7 @@ export default function SimulatorPanel({ onClose }: SimulatorPanelProps) {
             </button>
           </div>
           <p className="simulator-help">
-            Armed save controls will wait until stage editing is connected.
+            Fail-next and conflict controls affect the next eligible table save.
             Fail-next takes precedence if both controls are armed.
           </p>
         </section>

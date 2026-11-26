@@ -54,9 +54,9 @@ Items remain unchecked until the complete behavior is implemented and validated.
 - [x] Emit safe typed change events after commits only; isolate listeners and support unsubscribe.
 - [x] Implement teammate server updates with valid teammate actors, version increments, event delivery, configurable automatic interval, manual trigger, and timer cleanup.
 - [x] Provide adjustable network, teammate, deterministic failure/conflict, and reset controls in an accessible Simulator dialog.
-- [x] Explain that server changes are not reconciled to the displayed table and that refresh resets server state.
-- [ ] Reconcile server events into the workspace and reflect actual save states.
-- [ ] Add actual user-facing single/bulk mutation, Retry, Undo, and collaboration workflows.
+- [x] Explain that individual save results update the workspace, teammate-only changes are not continuously reconciled, and refresh resets server state.
+- [x] Reconcile individual save results and conflict snapshots into the workspace and reflect actual save states; continuous teammate-event reconciliation remains unimplemented.
+- [x] Add user-facing single-deal stage changes, Retry, Undo, and explicit conflict resolution. Bulk mutations remain unimplemented.
 
 ## Performance
 
@@ -67,13 +67,13 @@ Items remain unchecked until the complete behavior is implemented and validated.
 
 ## Single-deal mutations
 
-- [ ] Support inline stage updates with clear saving and saved feedback.
+- [x] Support inline stage updates with clear saving and saved feedback.
 - [x] Simulate 300–1500 ms save latency and a default 10% failure probability.
-- [ ] Make failed saves visible and provide retry.
-- [ ] Allow users to revert pending, unsaved intentions.
-- [ ] Offer Undo for successful operations only when safe; perform Undo as a version-checked mutation.
-- [ ] Handle rapid consecutive edits to the same deal safely.
-- [ ] Prevent stale responses from overwriting newer state.
+- [x] Make failed saves visible and provide retry using the original operation.
+- [x] Allow users to revert failed, unsaved intentions without a server mutation.
+- [x] Offer Undo for successful operations only when safe; perform Undo as a version-checked mutation.
+- [x] Handle rapid consecutive edits to the same deal safely by allowing one unresolved operation per deal.
+- [x] Prevent stale responses from overwriting newer state.
 
 ## Bulk mutations
 
@@ -105,11 +105,11 @@ Items remain unchecked until the complete behavior is implemented and validated.
 
 ## Reliability and testing
 
-- [ ] Handle offline scenarios, network failures, and recovery without showing unsaved changes as saved.
+- [x] Handle offline scenarios, network failures, and recovery without showing unsaved changes as saved.
 - [ ] Provide meaningful loading, empty, and error states.
-- [ ] Add automated tests for prioritization, filtering, mutation outcomes, retries, Undo, stale responses, concurrency, partial bulk results, and keyboard-critical workflows.
+- [x] Add automated tests for prioritization, filtering, mutation outcomes, retries, Undo, stale responses, and independent concurrent saves. Partial bulk results and keyboard-critical workflows remain unimplemented.
 - [x] Clean up timers and subscriptions when their owners unmount or simulations stop.
-- [ ] Document material trade-offs, assumptions, and limitations honestly.
+- [x] Document material trade-offs, assumptions, and limitations honestly.
 
 ## Submission
 

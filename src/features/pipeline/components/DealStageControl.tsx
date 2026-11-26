@@ -1,0 +1,98 @@
+import { useStore } from 'zustand';
+import { AlertCircle, Check, CircleDashed, TriangleAlert } from 'lucide-react';
+import { DEAL_STAGE_BY_ID, DEAL_STAGES } from '../constants';
+import { pipelineStore } from '../state/pipelineStore';
+import type { Deal, DealStage } from '../types';
+
+interface DealStageControlProps {
+  deal: Deal;
+}
+
+interface DealSaveStatusProps extends DealStageControlProps {
+  onReview: (dealId: string) => void;
+}
+
+export function DealStageControl({ deal }: DealStageControlProps) {
+  const intention = useStore(pipelineStore, (state) =>
+    state.pendingIntentions.get(deal.id),
+  );
+  const mutation = useStore(pipelineStore, (state) =>
+    state.mutationStates.get(deal.id),
+  );
+  const stage = intention ?? deal.stage;
+  const metadata = DEAL_STAGE_BY_ID.get(stage);
+
+  return (
+    <select
+      aria-label={`Change stage for ${deal.name}`}
+      className="stage-control"
+      disabled={mutation !== undefined}
+      style={
+        metadata
+          ? {
+              color: metadata.textColor,
+              backgroundColor: metadata.backgroundColor,
+              borderColor: `color-mix(in srgb, ${metadata.barColor} 28%, white)`,
+            }
+          : undefined
+      }
+      title={`Change stage for ${deal.name}`}
+      value={stage}
+      onChange={(event) => {
+        void pipelineStore
+          .getState()
+          .saveStage(deal.id, event.currentTarget.value as DealStage);
+      }}
+    >
+      {DEAL_STAGES.map((item) => (
+        <option key={item.id} value={item.id}>
+          {item.label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+export function DealSaveStatus({ deal, onReview }: DealSaveStatusProps) {
+  const mutation = useStore(pipelineStore, (state) =>
+    state.mutationStates.get(deal.id),
+  );
+  const operation = useStore(pipelineStore, (state) =>
+    state.operationMetadata.get(deal.id),
+  );
+
+  if (!mutation) {
+    return (
+      <span className="save-status status-idle">
+        <Check size={13} aria-hidden="true" />
+        Up to date
+      </span>
+    );
+  }
+
+  if (mutation.status === 'saving') {
+    return (
+      <span className="save-status status-saving" role="status">
+        <CircleDashed size={13} aria-hidden="true" />
+        {operation?.mode === 'undo' ? 'Undoing' : 'Saving'}
+      </span>
+    );
+  }
+
+  const conflict = mutation.status === 'conflict';
+  return (
+    <button
+      aria-label={`${conflict ? 'Review conflict' : 'Review failed save'} for ${deal.name}`}
+      className={`save-status-button${conflict ? ' is-conflict' : ' is-failed'}`}
+      type="button"
+      onClick={() => onReview(deal.id)}
+    >
+      {conflict ? (
+        <TriangleAlert size={13} aria-hidden="true" />
+      ) : (
+        <AlertCircle size={13} aria-hidden="true" />
+      )}
+      {conflict ? 'Conflict · Review' : 'Not saved · Review'}
+    </button>
+  );
+}

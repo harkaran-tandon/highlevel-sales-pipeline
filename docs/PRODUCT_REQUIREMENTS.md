@@ -14,7 +14,7 @@ Each deal represents a potential sale and has a company, deal value, owner, and 
 6. Won
 7. Lost
 
-There is no real backend. The application now includes an independent in-memory fake API that simulates latency, failed saves, offline conditions, and teammate changes. Its records are not yet reconciled into the displayed table; refreshing resets simulated server changes.
+There is no real backend. The application includes an independent in-memory fake API that simulates latency, failed saves, offline conditions, and teammate changes. Successful individual saves and conflict snapshots update the displayed workspace, but teammate-only updates are not continuously synchronized. Refreshing resets simulated server changes.
 
 ## Users and needs
 
@@ -72,7 +72,7 @@ Plan views for **Needs Attention**, **Updated Today**, **My Deals**, and **All D
 
 ### Individual updates
 
-Plan inline stage editing with explicit saving, saved, failed, and conflict states. Failed operations should be retryable; unsaved intentions should be revertible. Undo of a successful save must be a new operation and should be available only when safe.
+Inline stage editing uses explicit saving, saved, failed, and conflict states. Failed operations are retryable with the original operation payload; pending intentions can be reverted. Undo of a successful save is a new version-checked operation and is available only while its expected version remains current. Conflict resolution is explicit: keep the latest server value or reapply the user's intended stage against the newest version. These individual workflows are implemented against the in-memory API; bulk stage operations are not.
 
 ### Bulk updates
 
@@ -80,7 +80,7 @@ Plan row selection, clear selection counts and scope, and selection of all recor
 
 ### Collaboration
 
-Reflect teammate changes promptly while preserving focus, selection, and scroll position. Avoid unexpected background row reordering. Let users refresh pending ordering or membership changes. On conflict, show the latest committed value and the user's intended value; allow keeping the latest value or explicitly reapplying the intention.
+The product goal is to reflect teammate changes promptly while preserving focus, selection, and scroll position. The current phase detects teammate changes when a save conflicts, shows the latest committed and intended values, and allows keeping the latest value or explicitly reapplying the intention. Continuous event reconciliation, background updates, and refreshable pending ordering or membership are not implemented; the interface discloses that limitation.
 
 ### Accessibility
 

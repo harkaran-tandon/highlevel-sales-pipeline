@@ -5,10 +5,10 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type ReactNode,
 } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import { useStore } from 'zustand';
 import {
   AlertCircle,
   ArrowDownWideNarrow,
@@ -16,7 +16,6 @@ import {
   Check,
   ChevronDown,
   CircleAlert,
-  CircleDashed,
   CircleHelp,
   CircleUserRound,
   Clock3,
@@ -25,11 +24,8 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import { CURRENT_USER_ID, DEAL_STAGE_BY_ID, DEAL_STAGES } from './constants';
-import {
-  INITIAL_DEALS,
-  INITIAL_REFERENCE_TIMESTAMP,
-} from './data/initialDeals';
+import { CURRENT_USER_ID, DEAL_STAGES } from './constants';
+import { INITIAL_REFERENCE_TIMESTAMP } from './data/initialDeals';
 import { OWNERS } from './data/owners';
 import {
   filterDeals,
@@ -56,6 +52,13 @@ import {
   toggleMatchingDealSelection,
 } from './utils/dealSelection';
 import type { Deal, DealStage, Owner } from './types';
+import { getCommittedDeals, pipelineStore } from './state/pipelineStore';
+import {
+  DealSaveStatus,
+  DealStageControl,
+} from './components/DealStageControl';
+import MutationReviewDialog from './components/MutationReviewDialog';
+import RecentStageActions from './components/RecentStageActions';
 
 const ROW_HEIGHT = 56;
 const ROW_OVERSCAN = 8;
@@ -77,25 +80,6 @@ const OWNER_BY_ID = new Map(OWNERS.map((owner) => [owner.id, owner]));
 
 function getOwner(ownerId: string): Owner | undefined {
   return OWNER_BY_ID.get(ownerId);
-}
-
-function stageStyle(stage: DealStage): CSSProperties {
-  const metadata = DEAL_STAGE_BY_ID.get(stage);
-  if (!metadata) return {};
-  return {
-    color: metadata.textColor,
-    backgroundColor: metadata.backgroundColor,
-    borderColor: `color-mix(in srgb, ${metadata.barColor} 22%, white)`,
-  };
-}
-
-function StatusIndicator() {
-  return (
-    <span className="save-status status-unavailable">
-      <CircleDashed size={14} aria-hidden="true" />
-      Not connected
-    </span>
-  );
 }
 
 function FollowUpCell({
@@ -330,16 +314,26 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
     const [selectedIds, setSelectedIds] = useState<Set<string>>(
       () => new Set(),
     );
+    const [reviewedDealId, setReviewedDealId] = useState<string>();
     const tableScrollRef = useRef<HTMLDivElement>(null);
+    const committedBuckets = useStore(
+      pipelineStore,
+      (state) => state.committedBuckets,
+    );
+    const committedDealIds = useStore(pipelineStore, (state) => state.dealIds);
+    const committedDeals = useMemo(
+      () => getCommittedDeals({ committedBuckets, dealIds: committedDealIds }),
+      [committedBuckets, committedDealIds],
+    );
 
     const metrics = useMemo(
       () =>
-        calculatePipelineMetrics(INITIAL_DEALS, INITIAL_REFERENCE_TIMESTAMP),
-      [],
+        calculatePipelineMetrics(committedDeals, INITIAL_REFERENCE_TIMESTAMP),
+      [committedDeals],
     );
 
     const matchingDeals = useMemo(() => {
-      const filtered = filterDeals(INITIAL_DEALS, {
+      const filtered = filterDeals(committedDeals, {
         view,
         currentUserId: CURRENT_USER_ID,
         referenceTimestamp: INITIAL_REFERENCE_TIMESTAMP,
@@ -361,6 +355,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
       followUpFilter,
       updatedFilter,
       sortOrder,
+      committedDeals,
     ]);
     const virtualizer = useVirtualizer({
       count: matchingDeals.length,
@@ -569,9 +564,11 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
             </div>
             <div className="workspace-status-note">
               <span className="sample-indicator" />
-              Generated sample data · saves not connected
+              Sample data · API saves enabled · teammate sync pending
             </div>
           </div>
+
+          <RecentStageActions onReview={setReviewedDealId} />
 
           <div className="filter-toolbar">
             <label className={`search-field${search ? ' is-filtered' : ''}`}>
@@ -821,12 +818,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
                           <div className="deal-company">{deal.company}</div>
                         </td>
                         <td role="cell">
-                          <span
-                            className="stage-badge"
-                            style={stageStyle(deal.stage)}
-                          >
-                            {DEAL_STAGE_BY_ID.get(deal.stage)?.label}
-                          </span>
+                          <DealStageControl deal={deal} />
                         </td>
                         <td className="numeric-column value-cell" role="cell">
                           {formatUsd(deal.value)}
@@ -869,7 +861,10 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
                           </span>
                         </td>
                         <td role="cell">
-                          <StatusIndicator />
+                          <DealSaveStatus
+                            deal={deal}
+                            onReview={setReviewedDealId}
+                          />
                         </td>
                       </tr>
                     );
@@ -884,9 +879,15 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
               ? '0 matching deals'
               : `Showing ${visibleStart.toLocaleString()}–${visibleEnd.toLocaleString()} of ${matchingDeals.length.toLocaleString()} ${hasFilters || view !== 'all_deals' ? 'matching deals' : 'deals'}.`}
             <span className="footer-separator">·</span>
-            Generated locally; saves and table collaboration are not connected.
+            In-memory API saves · teammate changes sync on conflict only.
           </div>
         </section>
+        {reviewedDealId && (
+          <MutationReviewDialog
+            dealId={reviewedDealId}
+            onClose={() => setReviewedDealId(undefined)}
+          />
+        )}
       </>
     );
   },
