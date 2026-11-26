@@ -89,7 +89,9 @@ The workspace reflects simulated teammate events while online and reconciles mis
 
 ### Accessibility
 
-Plan keyboard navigation between deals, keyboard selection and stage editing, accessible controls and dialogs, visible focus, and automatic scrolling of focused rows into view. Shortcuts should be discoverable and must not interfere with native keyboard interactions.
+Keyboard operation uses the semantic HTML table rather than converting it into an ARIA grid. The virtualized table keeps one deal row in the tab order, preserves the focused deal by stable ID, and scrolls keyboard navigation targets into view. Arrow keys move between deals; Home/End and Page Up/Down navigate the current result; Space toggles the focused deal; Shift+Arrow extends an anchored selection range; Enter focuses the row's native stage select. Changing a stage returns focus to its row.
+
+The `/` shortcut focuses search and `?` opens a keyboard guide. Shortcuts ignore editable controls and do not run while a dialog is open. Dialogs support Escape and return focus to a usable trigger or workspace target. Focus remains visible, and selection is stored by deal ID rather than virtual row position. Full assistive-technology compatibility testing remains a separate validation limitation.
 
 ## Design direction
 

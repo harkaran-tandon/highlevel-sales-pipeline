@@ -117,6 +117,18 @@ function BulkConflictDialog({
       aria-labelledby="bulk-conflict-title"
       className="mutation-review-dialog bulk-conflict-dialog"
       ref={dialogRef}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+        dialogRef.current?.close();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          onClose();
+          dialogRef.current?.close();
+        }
+      }}
       onClose={() => {
         if (ignoreCleanupClose.current) {
           ignoreCleanupClose.current = false;
@@ -252,13 +264,12 @@ export default function BulkOperationPanel() {
     <>
       <section
         aria-label="Bulk stage operation"
-        aria-live="polite"
         className="bulk-operation-panel"
         role="region"
       >
         <div className="bulk-operation-heading">
           <div>
-            <strong>
+            <strong aria-atomic="true" aria-live="polite" role="status">
               {running
                 ? runningSummary
                 : `Bulk move to ${stageLabel} · ${operation.total.toLocaleString()} selected`}
@@ -278,6 +289,7 @@ export default function BulkOperationPanel() {
         </div>
         <progress
           aria-label="Bulk operation progress"
+          aria-valuetext={`${processed.toLocaleString()} of ${total.toLocaleString()} completed; ${processing.toLocaleString()} processing`}
           className="bulk-operation-progress"
           max={Math.max(total, 1)}
           value={processed}

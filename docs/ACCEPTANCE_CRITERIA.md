@@ -98,16 +98,16 @@ Items remain unchecked until the complete behavior is implemented and validated.
 
 ## Accessibility
 
-- [ ] Support keyboard navigation between deals, keyboard selection, and keyboard stage editing.
-- [ ] Provide visible focus and automatically scroll focused rows into view.
-- [ ] Use accessible semantic HTML and accessible dialogs, dropdowns, and buttons.
-- [ ] Keep shortcuts discoverable and avoid interfering with native keyboard interactions.
+- [x] Support keyboard navigation between deals, keyboard selection, and keyboard stage editing.
+- [x] Provide visible focus and automatically scroll focused rows into view.
+- [x] Use accessible semantic HTML and accessible dialogs, dropdowns, and buttons.
+- [x] Keep shortcuts discoverable and avoid interfering with native keyboard interactions.
 
 ## Reliability and testing
 
 - [x] Handle offline scenarios, network failures, and recovery without showing unsaved changes as saved.
 - [ ] Provide meaningful loading, empty, and error states.
-- [x] Add automated tests for prioritization, filtering, mutation outcomes, retries, Undo, stale responses, independent concurrent saves, partial bulk results, and bounded 50,000-record bulk operations. Keyboard-critical workflows remain unimplemented.
+- [x] Add automated tests for prioritization, filtering, mutation outcomes, retries, Undo, stale responses, independent concurrent saves, partial bulk results, bounded 50,000-record bulk operations, and keyboard navigation/range-selection helpers. Browser smoke validation covers keyboard interactions; full assistive-technology testing remains a limitation.
 - [x] Clean up timers and subscriptions when their owners unmount or simulations stop.
 - [x] Document material trade-offs, assumptions, and limitations honestly.
 

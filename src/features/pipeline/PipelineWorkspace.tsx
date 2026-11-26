@@ -1,14 +1,18 @@
 import {
   forwardRef,
+  useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
+  type FocusEvent,
+  type KeyboardEvent,
   type ReactNode,
 } from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
 import { useStore } from 'zustand';
 import {
   AlertCircle,
@@ -50,7 +54,13 @@ import {
 import { sortDeals, type DealSortOrder } from './utils/dealSorting';
 import { calculatePipelineMetrics } from './utils/pipelineMetrics';
 import { toggleDealSelection } from './utils/dealSelection';
+import {
+  getNextDealIndex,
+  updateRangeSelection,
+  type DealNavigationKey,
+} from './utils/dealKeyboardNavigation';
 import type { Deal, DealStage, Owner } from './types';
+import type { StageUpdateResult } from './api/apiTypes';
 import {
   getCommittedDeal,
   getCommittedDeals,
@@ -83,6 +93,18 @@ const VIEWS: { id: DealView; label: string }[] = [
 ];
 
 const OWNER_BY_ID = new Map(OWNERS.map((owner) => [owner.id, owner]));
+const DEAL_NAVIGATION_KEYS: readonly DealNavigationKey[] = [
+  'ArrowDown',
+  'ArrowUp',
+  'Home',
+  'End',
+  'PageDown',
+  'PageUp',
+];
+
+function isDealNavigationKey(key: string): key is DealNavigationKey {
+  return DEAL_NAVIGATION_KEYS.includes(key as DealNavigationKey);
+}
 
 function getOwner(ownerId: string): Owner | undefined {
   return OWNER_BY_ID.get(ownerId);
@@ -340,6 +362,7 @@ function BulkActionBar({
 export interface PipelineWorkspaceHandle {
   scrollToIndex: (index: number) => void;
   scrollToDealId: (dealId: string) => void;
+  focusSearch: () => void;
 }
 
 const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
@@ -359,6 +382,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
     const [selectedIds, setSelectedIds] = useState<Set<string>>(
       () => new Set(),
     );
+    const [focusedDealId, setFocusedDealId] = useState<string | null>(null);
     const [displaySnapshot, setDisplaySnapshot] = useState<{
       queryKey: string;
       orderRevision: number;
@@ -372,6 +396,39 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
       changeCount: number;
     }>();
     const tableScrollRef = useRef<HTMLDivElement>(null);
+    const searchInputRef = useRef<HTMLInputElement>(null);
+    const rowRefs = useRef(new Map<string, HTMLTableRowElement>());
+    const rowRefCallbacks = useRef(
+      new Map<string, (element: HTMLTableRowElement | null) => void>(),
+    );
+    const stageControlRefCallbacks = useRef(
+      new Map<string, (element: HTMLSelectElement | null) => void>(),
+    );
+    const stageControlRefs = useRef(new Map<string, HTMLSelectElement>());
+    const selectedIdsRef = useRef(selectedIds);
+    const focusedDealIdRef = useRef(focusedDealId);
+    const tableHasFocusRef = useRef(false);
+    const selectionAnchorIdRef = useRef<string | null>(null);
+    const rangeBaseSelectionRef = useRef<Set<string> | null>(null);
+    const rangeEndIndexRef = useRef<number | null>(null);
+    const pendingFocusRequestRef = useRef<{
+      dealId: string;
+      sequence: number;
+    } | null>(null);
+    const pendingStageFocusIdRef = useRef<string | null>(null);
+    const focusRequestSequenceRef = useRef(0);
+    const pendingRefreshFocusRef = useRef<{
+      dealId: string;
+      previousIndex: number;
+    } | null>(null);
+    const pendingSaveFocusFallbackRef = useRef<string | null>(null);
+    const suppressScrollFocusFallbackRef = useRef(false);
+    const [saveFocusFallbackDealId, setSaveFocusFallbackDealId] = useState<
+      string | null
+    >(null);
+    const [recoverableDealIds, setRecoverableDealIds] = useState<string[]>([]);
+    const recentStageActionsRef = useRef<HTMLElement>(null);
+    const scrollFocusFrameRef = useRef<number | null>(null);
     const committedBuckets = useStore(
       pipelineStore,
       (state) => state.committedBuckets,
@@ -422,6 +479,8 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
       }),
       [view, search, stageFilter, ownerFilter, followUpFilter, updatedFilter],
     );
+    const filterOptionsRef = useRef(filterOptions);
+    filterOptionsRef.current = filterOptions;
     const queryKey = JSON.stringify([
       view,
       search,
@@ -473,6 +532,12 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
       if (queryKeyRef.current !== queryKey) {
         queryKeyRef.current = queryKey;
         pipelineStore.getState().clearTeammateChanges();
+        focusedDealIdRef.current = null;
+        tableHasFocusRef.current = false;
+        pendingFocusRequestRef.current = null;
+        pendingStageFocusIdRef.current = null;
+        setFocusedDealId(null);
+        clearKeyboardRange();
       }
     }, [queryKey]);
     useEffect(() => {
@@ -489,6 +554,32 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
         }),
       [displayedDealIds, committedBuckets],
     );
+    const displayIndexById = useMemo(
+      () =>
+        new Map<string, number>(
+          displayedDealIds.map((dealId, index) => [dealId, index]),
+        ),
+      [displayedDealIds],
+    );
+    const displayedIdSet = useMemo(
+      () => new Set(displayedDealIds),
+      [displayedDealIds],
+    );
+    const activeTabStopDealId =
+      focusedDealId && displayedIdSet.has(focusedDealId)
+        ? focusedDealId
+        : displayedDealIds[0];
+    const registerRecoverableDeal = useCallback((dealId: string) => {
+      setRecoverableDealIds((current) =>
+        current.includes(dealId) ? current : [...current, dealId],
+      );
+    }, []);
+    const forgetRecoverableDeals = useCallback((dealIds: readonly string[]) => {
+      const forgotten = new Set(dealIds);
+      setRecoverableDealIds((current) =>
+        current.filter((dealId) => !forgotten.has(dealId)),
+      );
+    }, []);
     const pendingViewChangeCount = useMemo(() => {
       let count = 0;
       for (const change of teammateChanges.values()) {
@@ -528,11 +619,219 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
       estimateSize: () => ROW_HEIGHT,
       getItemKey: (index) => displayedDeals[index].id,
       overscan: ROW_OVERSCAN,
+      rangeExtractor: (range) => {
+        const indexes = defaultRangeExtractor(range);
+        const focusId = tableHasFocusRef.current
+          ? focusedDealIdRef.current
+          : pendingFocusRequestRef.current?.dealId;
+        const focusIndex = focusId ? displayIndexById.get(focusId) : undefined;
+        if (focusIndex === undefined || indexes.includes(focusIndex)) {
+          return indexes;
+        }
+        return [...indexes, focusIndex].sort((left, right) => left - right);
+      },
     });
     const virtualRows = virtualizer.getVirtualItems();
-    const selectedInViewCount = displayedDeals.reduce(
-      (count, deal) => count + (selectedIds.has(deal.id) ? 1 : 0),
-      0,
+    function getRowRef(dealId: string) {
+      const existing = rowRefCallbacks.current.get(dealId);
+      if (existing) return existing;
+      const callback = (element: HTMLTableRowElement | null) => {
+        if (element) {
+          rowRefs.current.set(dealId, element);
+          virtualizer.measureElement(element);
+        } else {
+          rowRefs.current.delete(dealId);
+          rowRefCallbacks.current.delete(dealId);
+        }
+      };
+      rowRefCallbacks.current.set(dealId, callback);
+      return callback;
+    }
+    function clearKeyboardRange() {
+      selectionAnchorIdRef.current = null;
+      rangeBaseSelectionRef.current = null;
+      rangeEndIndexRef.current = null;
+    }
+    function replaceSelectedIds(next: Set<string>) {
+      selectedIdsRef.current = next;
+      setSelectedIds(next);
+    }
+    const focusDealAtIndex = useCallback(
+      (index: number, shouldScroll = true) => {
+        const dealId = displayedDealIds[index];
+        if (dealId === undefined) return;
+        focusedDealIdRef.current = dealId;
+        tableHasFocusRef.current = true;
+        setFocusedDealId(dealId);
+        pendingStageFocusIdRef.current = null;
+        const sequence = ++focusRequestSequenceRef.current;
+        pendingFocusRequestRef.current = { dealId, sequence };
+        if (shouldScroll) virtualizer.scrollToIndex(index, { align: 'auto' });
+        const row = rowRefs.current.get(dealId);
+        if (row?.dataset.dealId === dealId) {
+          row.focus({ preventScroll: true });
+          pendingFocusRequestRef.current = null;
+        }
+      },
+      [displayedDealIds, virtualizer],
+    );
+    function extendSelectionToIndex(
+      currentIndex: number,
+      destinationIndex: number,
+    ) {
+      let anchorId = selectionAnchorIdRef.current;
+      let anchorIndex = anchorId ? displayIndexById.get(anchorId) : undefined;
+      if (anchorIndex === undefined) {
+        anchorIndex = currentIndex;
+        anchorId = displayedDealIds[anchorIndex] ?? null;
+        selectionAnchorIdRef.current = anchorId;
+        rangeBaseSelectionRef.current = new Set(selectedIdsRef.current);
+        rangeEndIndexRef.current = currentIndex;
+      }
+      const baseSelection =
+        rangeBaseSelectionRef.current ?? new Set(selectedIdsRef.current);
+      const previousEndIndex = rangeEndIndexRef.current ?? anchorIndex;
+      const next = updateRangeSelection(
+        selectedIdsRef.current,
+        baseSelection,
+        displayedDealIds,
+        anchorIndex,
+        previousEndIndex,
+        destinationIndex,
+      );
+      rangeBaseSelectionRef.current = baseSelection;
+      rangeEndIndexRef.current = destinationIndex;
+      replaceSelectedIds(next);
+    }
+    function focusDealStage(dealId: string) {
+      const index = displayIndexById.get(dealId);
+      if (index === undefined) return;
+      focusedDealIdRef.current = dealId;
+      tableHasFocusRef.current = true;
+      setFocusedDealId(dealId);
+      ++focusRequestSequenceRef.current;
+      pendingFocusRequestRef.current = null;
+      pendingStageFocusIdRef.current = dealId;
+      virtualizer.scrollToIndex(index, { align: 'auto' });
+      const control = stageControlRefs.current.get(dealId);
+      if (control && !control.disabled) {
+        pendingStageFocusIdRef.current = null;
+        control.focus({ preventScroll: true });
+      }
+    }
+    function getStageControlRef(dealId: string) {
+      const existing = stageControlRefCallbacks.current.get(dealId);
+      if (existing) return existing;
+      const callback = (element: HTMLSelectElement | null) => {
+        if (element) stageControlRefs.current.set(dealId, element);
+        else {
+          stageControlRefs.current.delete(dealId);
+          stageControlRefCallbacks.current.delete(dealId);
+        }
+      };
+      stageControlRefCallbacks.current.set(dealId, callback);
+      return callback;
+    }
+    useLayoutEffect(() => {
+      const request = pendingFocusRequestRef.current;
+      if (!request) return;
+      if (
+        request.sequence !== focusRequestSequenceRef.current ||
+        request.dealId !== focusedDealIdRef.current
+      ) {
+        pendingFocusRequestRef.current = null;
+        return;
+      }
+      if (!displayIndexById.has(request.dealId)) {
+        pendingFocusRequestRef.current = null;
+        return;
+      }
+      const row = rowRefs.current.get(request.dealId);
+      if (!row || row.dataset.dealId !== request.dealId) return;
+      row.focus({ preventScroll: true });
+      pendingFocusRequestRef.current = null;
+    }, [focusedDealId, virtualRows, displayIndexById]);
+    useLayoutEffect(() => {
+      const dealId = pendingStageFocusIdRef.current;
+      if (!dealId) return;
+      const control = stageControlRefs.current.get(dealId);
+      if (!control || control.disabled) return;
+      pendingStageFocusIdRef.current = null;
+      control.focus({ preventScroll: true });
+    }, [focusedDealId, virtualRows]);
+    useLayoutEffect(() => {
+      const request = pendingRefreshFocusRef.current;
+      if (!request) return;
+      let targetId = request.dealId;
+      if (!displayIndexById.has(targetId)) {
+        const fallbackIndex = Math.min(
+          request.previousIndex,
+          displayedDealIds.length - 1,
+        );
+        targetId = displayedDealIds[fallbackIndex] ?? '';
+      }
+      pendingRefreshFocusRef.current = null;
+      if (targetId === '') {
+        searchInputRef.current?.focus({ preventScroll: true });
+        return;
+      }
+      const targetIndex = displayIndexById.get(targetId);
+      if (targetIndex !== undefined) focusDealAtIndex(targetIndex, false);
+    }, [displayedDealIds, displayIndexById, virtualRows, focusDealAtIndex]);
+    useEffect(
+      () => () => {
+        if (scrollFocusFrameRef.current !== null) {
+          cancelAnimationFrame(scrollFocusFrameRef.current);
+        }
+      },
+      [],
+    );
+    function handleTableScroll() {
+      if (!tableHasFocusRef.current || scrollFocusFrameRef.current !== null) {
+        return;
+      }
+      scrollFocusFrameRef.current = requestAnimationFrame(() => {
+        scrollFocusFrameRef.current = null;
+        if (suppressScrollFocusFallbackRef.current) {
+          suppressScrollFocusFallbackRef.current = false;
+          return;
+        }
+        if (pendingFocusRequestRef.current) return;
+        const region = tableScrollRef.current;
+        const focusedId = focusedDealIdRef.current;
+        if (!region || !focusedId || !tableHasFocusRef.current) return;
+        const focusedRow = rowRefs.current.get(focusedId);
+        const regionBounds = region.getBoundingClientRect();
+        const stickyHeader = region.querySelector('thead');
+        const contentTop =
+          stickyHeader?.getBoundingClientRect().bottom ?? regionBounds.top;
+        const focusedBounds = focusedRow?.getBoundingClientRect();
+        if (
+          focusedBounds &&
+          focusedBounds.bottom > contentTop &&
+          focusedBounds.top < regionBounds.bottom
+        ) {
+          return;
+        }
+        const minimumVisibleOffset =
+          region.scrollTop + Math.max(0, contentTop - regionBounds.top);
+        const visibleRow = virtualizer
+          .getVirtualItems()
+          .find(
+            (row) =>
+              row.end > minimumVisibleOffset &&
+              row.start < region.scrollTop + region.clientHeight,
+          );
+        if (visibleRow) focusDealAtIndex(visibleRow.index, false);
+      });
+    }
+    const selectedInViewCount = useMemo(
+      () =>
+        displayedDeals.reduce(
+          (count, deal) => count + (selectedIds.has(deal.id) ? 1 : 0),
+          0,
+        ),
+      [displayedDeals, selectedIds],
     );
     const selectionSummary = {
       selectedCount: selectedIds.size,
@@ -542,13 +841,11 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
       partiallySelected:
         selectedInViewCount > 0 && selectedInViewCount < displayedDeals.length,
     };
-    const displayedIdSet = useMemo(
-      () => new Set(displayedDealIds),
-      [displayedDealIds],
+    const outOfViewSelectedCount = useMemo(
+      () =>
+        [...selectedIds].filter((dealId) => !displayedIdSet.has(dealId)).length,
+      [selectedIds, displayedIdSet],
     );
-    const outOfViewSelectedCount = [...selectedIds].filter(
-      (dealId) => !displayedIdSet.has(dealId),
-    ).length;
     const scrollElement = tableScrollRef.current;
     const scrollTop = scrollElement?.scrollTop ?? 0;
     const viewportBottom = scrollTop + (scrollElement?.clientHeight ?? 0);
@@ -580,7 +877,11 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
     ]);
     useEffect(() => {
       const restore = pendingScrollRestore.current;
-      if (!restore || displayedDeals.length === 0) return;
+      if (!restore) return;
+      if (displayedDeals.length === 0) {
+        pendingScrollRestore.current = undefined;
+        return;
+      }
       const index = restore.dealId
         ? displayedDeals.findIndex((deal) => deal.id === restore.dealId)
         : -1;
@@ -589,6 +890,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
           ? index
           : Math.min(restore.fallbackIndex, displayedDeals.length - 1);
       const frame = requestAnimationFrame(() => {
+        suppressScrollFocusFallbackRef.current = true;
         virtualizer.scrollToOffset(
           targetIndex * ROW_HEIGHT + restore.offsetWithinRow,
         );
@@ -609,6 +911,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
           const index = displayedDeals.findIndex((deal) => deal.id === dealId);
           if (index >= 0) virtualizer.scrollToIndex(index, { align: 'auto' });
         },
+        focusSearch: () => searchInputRef.current?.focus(),
       }),
       [displayedDeals, virtualizer],
     );
@@ -620,7 +923,9 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
       followUpFilter !== 'all' ||
       updatedFilter !== 'all';
     function selectView(nextView: DealView) {
-      if (nextView !== view) setSelectedIds(new Set());
+      if (nextView !== view) {
+        clearSelection();
+      }
       setView(nextView);
       if (nextView === 'needs_attention') setOwnerFilter('all');
       setSortOrder(sortByView[nextView] ?? DEFAULT_SORT_BY_VIEW[nextView]);
@@ -631,8 +936,13 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
       setSortByView((current) => ({ ...current, [view]: nextSort }));
     }
 
+    function clearSelection() {
+      replaceSelectedIds(new Set());
+      clearKeyboardRange();
+    }
+
     function clearFilters() {
-      setSelectedIds(new Set());
+      clearSelection();
       setSearch('');
       setStageFilter('all');
       setOwnerFilter('all');
@@ -641,7 +951,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
     }
 
     function showOpenDeals() {
-      setSelectedIds(new Set());
+      clearSelection();
       selectView('all_deals');
       setStageFilter('open');
       setOwnerFilter('all');
@@ -651,7 +961,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
     }
 
     function showAttentionDeals(overdueOnly = false) {
-      setSelectedIds(new Set());
+      clearSelection();
       selectView('needs_attention');
       setSearch('');
       setStageFilter('all');
@@ -661,7 +971,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
     }
 
     function chooseStage(stage: DealStage) {
-      setSelectedIds(new Set());
+      clearSelection();
       selectView('all_deals');
       setSearch('');
       setOwnerFilter('all');
@@ -671,21 +981,22 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
     }
 
     function toggleDeal(id: string) {
-      setSelectedIds((current) => toggleDealSelection(current, id));
+      clearKeyboardRange();
+      selectionAnchorIdRef.current = id;
+      replaceSelectedIds(toggleDealSelection(selectedIdsRef.current, id));
     }
 
     function toggleMatchingDeals() {
       const allDisplayedSelected =
         displayedDeals.length > 0 &&
-        displayedDeals.every((deal) => selectedIds.has(deal.id));
-      setSelectedIds((current) => {
-        const next = new Set(current);
-        for (const deal of displayedDeals) {
-          if (allDisplayedSelected) next.delete(deal.id);
-          else next.add(deal.id);
-        }
-        return next;
-      });
+        displayedDeals.every((deal) => selectedIdsRef.current.has(deal.id));
+      const next = new Set(selectedIdsRef.current);
+      for (const deal of displayedDeals) {
+        if (allDisplayedSelected) next.delete(deal.id);
+        else next.add(deal.id);
+      }
+      clearKeyboardRange();
+      replaceSelectedIds(next);
     }
 
     function refreshView() {
@@ -702,23 +1013,191 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
         fallbackIndex,
         offsetWithinRow: anchorRow ? scrollTop - anchorRow.start : 0,
       };
+      const nextDisplayIds = sortDeals(matchingDeals, {
+        order: sortOrder,
+        referenceTimestamp: INITIAL_REFERENCE_TIMESTAMP,
+      }).map((deal) => deal.id);
+      const focusedIndex = focusedDealId
+        ? displayIndexById.get(focusedDealId)
+        : undefined;
+      pendingStageFocusIdRef.current = null;
+      clearKeyboardRange();
+      if (focusedDealId && focusedIndex !== undefined) {
+        pendingRefreshFocusRef.current = {
+          dealId: focusedDealId,
+          previousIndex: focusedIndex,
+        };
+        const request = ++focusRequestSequenceRef.current;
+        pendingFocusRequestRef.current = {
+          dealId: focusedDealId,
+          sequence: request,
+        };
+      }
       setDisplaySnapshot({
         queryKey,
         orderRevision: displayOrderRevision,
-        dealIds: sortDeals(matchingDeals, {
-          order: sortOrder,
-          referenceTimestamp: INITIAL_REFERENCE_TIMESTAMP,
-        }).map((deal) => deal.id),
+        dealIds: nextDisplayIds,
       });
       pipelineStore.getState().clearTeammateChanges();
     }
 
     function handleOwnerChange(ownerId: string) {
-      setSelectedIds(new Set());
+      clearSelection();
       if (view === 'needs_attention' && ownerId !== 'all') {
         selectView('all_deals');
       }
       setOwnerFilter(ownerId);
+    }
+
+    function handleRowKeyDown(
+      event: KeyboardEvent<HTMLTableRowElement>,
+      deal: Deal,
+    ) {
+      if (event.target !== event.currentTarget) return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const activeDealId =
+        focusedDealIdRef.current &&
+        displayIndexById.has(focusedDealIdRef.current)
+          ? focusedDealIdRef.current
+          : deal.id;
+      const currentIndex = displayIndexById.get(activeDealId);
+      if (currentIndex === undefined) return;
+      if (isDealNavigationKey(event.key)) {
+        event.preventDefault();
+        const pageSize = Math.max(
+          1,
+          Math.floor(
+            (tableScrollRef.current?.clientHeight ?? ROW_HEIGHT) / ROW_HEIGHT,
+          ),
+        );
+        const nextIndex = getNextDealIndex(
+          currentIndex,
+          displayedDealIds.length,
+          event.key,
+          pageSize,
+        );
+        if (nextIndex === undefined) return;
+        if (
+          event.shiftKey &&
+          (event.key === 'ArrowDown' || event.key === 'ArrowUp')
+        ) {
+          extendSelectionToIndex(currentIndex, nextIndex);
+        }
+        focusDealAtIndex(nextIndex);
+        return;
+      }
+      if (event.key === ' ') {
+        event.preventDefault();
+        toggleDeal(activeDealId);
+        return;
+      }
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        focusDealStage(activeDealId);
+      }
+    }
+
+    function handleStageSaveResult(
+      dealId: string,
+      result: StageUpdateResult | null,
+    ) {
+      if (result?.type !== 'success') {
+        registerRecoverableDeal(dealId);
+        return;
+      }
+      forgetRecoverableDeals([dealId]);
+      const latestDeal = getCommittedDeal(pipelineStore.getState(), dealId);
+      if (
+        focusedDealIdRef.current !== dealId ||
+        !tableHasFocusRef.current ||
+        !latestDeal ||
+        filterDeals([latestDeal], filterOptionsRef.current).length > 0
+      ) {
+        return;
+      }
+      pendingSaveFocusFallbackRef.current = dealId;
+      setSaveFocusFallbackDealId(dealId);
+    }
+
+    function closeMutationReview() {
+      const dealId = reviewedDealId;
+      setReviewedDealId(undefined);
+      requestAnimationFrame(() => {
+        const row = dealId ? rowRefs.current.get(dealId) : undefined;
+        if (row?.isConnected) {
+          row.focus({ preventScroll: true });
+          return;
+        }
+        if (recentStageActionsRef.current?.isConnected) {
+          recentStageActionsRef.current.focus({ preventScroll: true });
+          return;
+        }
+        searchInputRef.current?.focus({ preventScroll: true });
+      });
+    }
+
+    function handleRecentUndoSettled(dealId: string, succeeded: boolean) {
+      requestAnimationFrame(() => {
+        const recoveryButton = succeeded
+          ? undefined
+          : [
+              ...(recentStageActionsRef.current?.querySelectorAll<HTMLButtonElement>(
+                '[data-recovery-deal-id]',
+              ) ?? []),
+            ].find((button) => button.dataset.recoveryDealId === dealId);
+        if (recoveryButton?.isConnected) {
+          recoveryButton.focus({ preventScroll: true });
+          return;
+        }
+        const row = rowRefs.current.get(dealId);
+        if (row?.isConnected) {
+          row.focus({ preventScroll: true });
+          return;
+        }
+        if (recentStageActionsRef.current?.isConnected) {
+          recentStageActionsRef.current.focus({ preventScroll: true });
+          return;
+        }
+        searchInputRef.current?.focus({ preventScroll: true });
+      });
+    }
+
+    useLayoutEffect(() => {
+      const dealId = saveFocusFallbackDealId;
+      if (!dealId) return;
+      if (displayIndexById.has(dealId)) {
+        pendingSaveFocusFallbackRef.current = null;
+        setSaveFocusFallbackDealId(null);
+        return;
+      }
+      if (pendingSaveFocusFallbackRef.current !== dealId) return;
+      pendingSaveFocusFallbackRef.current = null;
+      focusedDealIdRef.current = null;
+      setFocusedDealId(null);
+      recentStageActionsRef.current?.focus({ preventScroll: true });
+      setSaveFocusFallbackDealId(null);
+    }, [displayedDealIds, displayIndexById, saveFocusFallbackDealId]);
+
+    function handleTableFocusCapture(event: FocusEvent<HTMLDivElement>) {
+      tableHasFocusRef.current = true;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const row = target.closest<HTMLTableRowElement>('tr[data-deal-id]');
+      const dealId = row?.dataset.dealId;
+      if (dealId) {
+        focusedDealIdRef.current = dealId;
+        setFocusedDealId(dealId);
+      }
+    }
+
+    function handleTableBlurCapture(event: FocusEvent<HTMLDivElement>) {
+      const nextTarget = event.relatedTarget;
+      if (
+        !(nextTarget instanceof Node) ||
+        !event.currentTarget.contains(nextTarget)
+      ) {
+        tableHasFocusRef.current = false;
+      }
     }
 
     function requestBulkMove() {
@@ -746,7 +1225,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
       void pipelineStore
         .getState()
         .startBulk(request.dealIds, request.targetStage);
-      setSelectedIds(new Set());
+      clearSelection();
     }
 
     function confirmBulkMove() {
@@ -755,7 +1234,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
         .getState()
         .startBulk(bulkConfirmation.dealIds, bulkConfirmation.targetStage);
       setBulkConfirmation(undefined);
-      setSelectedIds(new Set());
+      clearSelection();
     }
 
     return (
@@ -847,7 +1326,14 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
             </div>
           </div>
 
-          <RecentStageActions onReview={setReviewedDealId} />
+          <RecentStageActions
+            containerRef={recentStageActionsRef}
+            onForgetRecoveries={forgetRecoverableDeals}
+            onRecoveryAvailable={registerRecoverableDeal}
+            onReview={setReviewedDealId}
+            onUndoSettled={handleRecentUndoSettled}
+            recoveryDealIds={recoverableDealIds}
+          />
           <BulkOperationPanel />
           {pendingViewChangeCount > 0 && (
             <div className="pending-view-banner" role="region">
@@ -877,10 +1363,11 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
               <span className="sr-only">Search deals</span>
               <input
                 type="search"
+                ref={searchInputRef}
                 placeholder="Search deals..."
                 value={search}
                 onChange={(event) => {
-                  setSelectedIds(new Set());
+                  clearSelection();
                   setSearch(event.target.value);
                 }}
               />
@@ -892,7 +1379,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
               <select
                 value={stageFilter}
                 onChange={(event) => {
-                  setSelectedIds(new Set());
+                  clearSelection();
                   setStageFilter(event.target.value as StageFilter);
                 }}
               >
@@ -938,7 +1425,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
               <select
                 value={followUpFilter}
                 onChange={(event) => {
-                  setSelectedIds(new Set());
+                  clearSelection();
                   setFollowUpFilter(event.target.value as FollowUpFilter);
                 }}
               >
@@ -957,7 +1444,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
               <select
                 value={updatedFilter}
                 onChange={(event) => {
-                  setSelectedIds(new Set());
+                  clearSelection();
                   setUpdatedFilter(event.target.value as LastUpdatedFilter);
                 }}
               >
@@ -1028,16 +1515,23 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
             operationActive={bulkOperation !== null}
             onTargetChange={setBulkTargetStage}
             onMove={requestBulkMove}
-            onClear={() => setSelectedIds(new Set())}
+            onClear={clearSelection}
           />
 
-          <div className="table-scroll-region" ref={tableScrollRef}>
+          <div
+            className="table-scroll-region"
+            ref={tableScrollRef}
+            onFocusCapture={handleTableFocusCapture}
+            onBlurCapture={handleTableBlurCapture}
+            onScroll={handleTableScroll}
+          >
             {displayedDeals.length === 0 ? (
               <EmptyState />
             ) : (
               <table
                 aria-colcount={8}
                 aria-rowcount={displayedDeals.length + 1}
+                aria-label="Deals in the current view"
                 className="deal-table"
                 role="table"
               >
@@ -1107,14 +1601,17 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
                     return (
                       <tr
                         aria-rowindex={virtualRow.index + 2}
+                        aria-selected={selectedIds.has(deal.id)}
                         className={
                           selectedIds.has(deal.id) ? 'is-selected' : ''
                         }
                         key={deal.id}
-                        ref={virtualizer.measureElement}
+                        ref={getRowRef(deal.id)}
                         role="row"
+                        tabIndex={activeTabStopDealId === deal.id ? 0 : -1}
                         data-index={virtualRow.index}
                         data-deal-id={deal.id}
+                        onKeyDown={(event) => handleRowKeyDown(event, deal)}
                         style={{
                           height: `${virtualRow.size}px`,
                           transform: `translateY(${virtualRow.start}px)`,
@@ -1124,6 +1621,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
                           <input
                             type="checkbox"
                             checked={selectedIds.has(deal.id)}
+                            tabIndex={-1}
                             onChange={() => toggleDeal(deal.id)}
                             aria-label={`Select ${deal.name} at ${deal.company}`}
                           />
@@ -1133,7 +1631,16 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
                           <div className="deal-company">{deal.company}</div>
                         </td>
                         <td role="cell">
-                          <DealStageControl deal={deal} />
+                          <DealStageControl
+                            deal={deal}
+                            stageSelectRef={getStageControlRef(deal.id)}
+                            onFocusReturn={() =>
+                              rowRefs.current
+                                .get(deal.id)
+                                ?.focus({ preventScroll: true })
+                            }
+                            onSaveResult={handleStageSaveResult}
+                          />
                         </td>
                         <td className="numeric-column value-cell" role="cell">
                           {formatUsd(deal.value)}
@@ -1200,7 +1707,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
         {reviewedDealId && (
           <MutationReviewDialog
             dealId={reviewedDealId}
-            onClose={() => setReviewedDealId(undefined)}
+            onClose={closeMutationReview}
           />
         )}
         {bulkConfirmation && (

@@ -61,6 +61,16 @@ export default function MutationReviewDialog({
       aria-labelledby="mutation-review-title"
       className="mutation-review-dialog"
       ref={dialogRef}
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          close();
+        }
+      }}
       onClose={() => {
         if (ignoreCleanupClose.current) {
           ignoreCleanupClose.current = false;

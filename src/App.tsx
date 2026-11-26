@@ -9,19 +9,36 @@ import {
   SlidersHorizontal,
   UserRound,
 } from 'lucide-react';
-import PipelineWorkspace from '@/features/pipeline/PipelineWorkspace';
+import PipelineWorkspace, {
+  type PipelineWorkspaceHandle,
+} from '@/features/pipeline/PipelineWorkspace';
 import { INITIAL_DEALS } from '@/features/pipeline/data/initialDeals';
 import { OWNERS } from '@/features/pipeline/data/owners';
 import { CURRENT_USER_ID } from '@/features/pipeline/constants';
 import SimulatorPanel from '@/features/pipeline/components/SimulatorPanel';
+import KeyboardShortcutsDialog from '@/features/pipeline/components/KeyboardShortcutsDialog';
 import { pipelineSimulator } from '@/features/pipeline/api/pipelineSimulation';
 import { pipelineStore } from '@/features/pipeline/state/pipelineStore';
 
 const currentUser = OWNERS.find((owner) => owner.id === CURRENT_USER_ID);
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  return Boolean(
+    target.closest(
+      'input, textarea, select, [contenteditable="true"], [role="textbox"], [role="combobox"]',
+    ),
+  );
+}
+
 export default function App() {
   const [simulatorOpen, setSimulatorOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const simulatorButtonRef = useRef<HTMLButtonElement>(null);
+  const shortcutsButtonRef = useRef<HTMLButtonElement>(null);
+  const workspaceRef = useRef<PipelineWorkspaceHandle>(null);
+  const shortcutsOpenRef = useRef(false);
+  const shortcutsReturnFocusRef = useRef<HTMLElement | null>(null);
   const connectionStatus = useStore(
     pipelineStore,
     (state) => state.connectionStatus,
@@ -43,6 +60,53 @@ export default function App() {
       simulatorButtonRef.current?.focus({ preventScroll: true }),
     );
   }
+
+  function closeShortcuts() {
+    shortcutsOpenRef.current = false;
+    setShortcutsOpen(false);
+    const returnTarget = shortcutsReturnFocusRef.current;
+    shortcutsReturnFocusRef.current = null;
+    requestAnimationFrame(() => {
+      const target = returnTarget?.isConnected
+        ? returnTarget
+        : shortcutsButtonRef.current;
+      target?.focus({ preventScroll: true });
+    });
+  }
+
+  useEffect(() => {
+    function handleWorkspaceShortcut(event: KeyboardEvent) {
+      if (
+        event.defaultPrevented ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        isEditableTarget(event.target) ||
+        document.querySelector(
+          'dialog[open], [role="dialog"][aria-modal="true"]',
+        )
+      ) {
+        return;
+      }
+
+      if (event.key === '/' && !event.shiftKey) {
+        event.preventDefault();
+        workspaceRef.current?.focusSearch();
+      } else if (event.key === '?') {
+        if (shortcutsOpenRef.current) return;
+        event.preventDefault();
+        shortcutsOpenRef.current = true;
+        shortcutsReturnFocusRef.current =
+          document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
+        setShortcutsOpen(true);
+      }
+    }
+
+    window.addEventListener('keydown', handleWorkspaceShortcut);
+    return () => window.removeEventListener('keydown', handleWorkspaceShortcut);
+  }, []);
 
   useEffect(() => {
     pipelineSimulator.start();
@@ -114,10 +178,15 @@ export default function App() {
           </button>
           <button
             className="icon-button help-button"
+            ref={shortcutsButtonRef}
             type="button"
-            disabled
-            aria-label="Keyboard shortcuts help, not available in this phase"
-            title="Keyboard shortcuts help is not available in this phase"
+            aria-label="Keyboard shortcuts"
+            title="Keyboard shortcuts (?)"
+            onClick={() => {
+              shortcutsOpenRef.current = true;
+              shortcutsReturnFocusRef.current = shortcutsButtonRef.current;
+              setShortcutsOpen(true);
+            }}
           >
             <CircleHelp size={17} aria-hidden="true" />
           </button>
@@ -137,6 +206,7 @@ export default function App() {
       </header>
 
       {simulatorOpen && <SimulatorPanel onClose={closeSimulator} />}
+      {shortcutsOpen && <KeyboardShortcutsDialog onClose={closeShortcuts} />}
 
       <main className="main-content">
         <div className="page-heading">
@@ -162,7 +232,7 @@ export default function App() {
           </div>
         </div>
 
-        <PipelineWorkspace />
+        <PipelineWorkspace ref={workspaceRef} />
 
         <footer className="page-footer">
           <span>Opportunities Workspace</span>

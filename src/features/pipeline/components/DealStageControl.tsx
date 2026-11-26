@@ -2,17 +2,26 @@ import { useStore } from 'zustand';
 import { AlertCircle, Check, CircleDashed, TriangleAlert } from 'lucide-react';
 import { DEAL_STAGE_BY_ID, DEAL_STAGES } from '../constants';
 import { pipelineStore } from '../state/pipelineStore';
+import type { StageUpdateResult } from '../api/apiTypes';
 import type { Deal, DealStage } from '../types';
 
 interface DealStageControlProps {
   deal: Deal;
+  stageSelectRef?: (element: HTMLSelectElement | null) => void;
+  onFocusReturn?: () => void;
+  onSaveResult?: (dealId: string, result: StageUpdateResult | null) => void;
 }
 
 interface DealSaveStatusProps extends DealStageControlProps {
   onReview: (dealId: string) => void;
 }
 
-export function DealStageControl({ deal }: DealStageControlProps) {
+export function DealStageControl({
+  deal,
+  stageSelectRef,
+  onFocusReturn,
+  onSaveResult,
+}: DealStageControlProps) {
   const intention = useStore(pipelineStore, (state) =>
     state.pendingIntentions.get(deal.id),
   );
@@ -24,9 +33,11 @@ export function DealStageControl({ deal }: DealStageControlProps) {
 
   return (
     <select
+      ref={stageSelectRef}
       aria-label={`Change stage for ${deal.name}`}
       className="stage-control"
       disabled={mutation !== undefined}
+      tabIndex={-1}
       style={
         metadata
           ? {
@@ -41,7 +52,9 @@ export function DealStageControl({ deal }: DealStageControlProps) {
       onChange={(event) => {
         void pipelineStore
           .getState()
-          .saveStage(deal.id, event.currentTarget.value as DealStage);
+          .saveStage(deal.id, event.currentTarget.value as DealStage)
+          .then((result) => onSaveResult?.(deal.id, result));
+        onFocusReturn?.();
       }}
     >
       {DEAL_STAGES.map((item) => (
@@ -81,18 +94,20 @@ export function DealSaveStatus({ deal, onReview }: DealSaveStatusProps) {
 
   const conflict = mutation.status === 'conflict';
   return (
-    <button
-      aria-label={`${conflict ? 'Review conflict' : 'Review failed save'} for ${deal.name}`}
-      className={`save-status-button${conflict ? ' is-conflict' : ' is-failed'}`}
-      type="button"
-      onClick={() => onReview(deal.id)}
-    >
-      {conflict ? (
-        <TriangleAlert size={13} aria-hidden="true" />
-      ) : (
-        <AlertCircle size={13} aria-hidden="true" />
-      )}
-      {conflict ? 'Conflict · Review' : 'Not saved · Review'}
-    </button>
+    <span aria-live="polite" className="save-status-announcement" role="status">
+      <button
+        aria-label={`${conflict ? 'Review conflict' : 'Review failed save'} for ${deal.name}`}
+        className={`save-status-button${conflict ? ' is-conflict' : ' is-failed'}`}
+        type="button"
+        onClick={() => onReview(deal.id)}
+      >
+        {conflict ? (
+          <TriangleAlert size={13} aria-hidden="true" />
+        ) : (
+          <AlertCircle size={13} aria-hidden="true" />
+        )}
+        {conflict ? 'Conflict · Review' : 'Not saved · Review'}
+      </button>
+    </span>
   );
 }
