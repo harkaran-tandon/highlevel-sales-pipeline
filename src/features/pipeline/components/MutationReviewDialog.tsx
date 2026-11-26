@@ -43,6 +43,7 @@ export default function MutationReviewDialog({
   if (!deal || !mutation || !operation) return null;
 
   const isConflict = mutation.status === 'conflict';
+  const isUncertain = mutation.status === 'uncertain';
   const isUndo = operation.mode === 'undo' || operation.mode === 'bulk_undo';
   const isBulk = operation.mode === 'bulk' || operation.mode === 'bulk_undo';
   const savedStage = DEAL_STAGE_BY_ID.get(deal.stage)?.label ?? deal.stage;
@@ -88,7 +89,9 @@ export default function MutationReviewDialog({
                 ? 'Review stage conflict'
                 : isUndo
                   ? 'Review Undo'
-                  : 'Review failed save'}
+                  : isUncertain
+                    ? 'Confirm save status'
+                    : 'Review failed save'}
             </h2>
             <p id="mutation-review-description">{deal.name}</p>
           </div>
@@ -158,29 +161,33 @@ export default function MutationReviewDialog({
                     close();
                   }}
                 >
-                  {isUndo
-                    ? 'Retry Undo'
-                    : isBulk
-                      ? 'Retry this record'
-                      : 'Retry save'}
+                  {isUncertain
+                    ? 'Check save status'
+                    : isUndo
+                      ? 'Retry Undo'
+                      : isBulk
+                        ? 'Retry this record'
+                        : 'Retry save'}
                 </button>
               )}
-              <button
-                className="button button-secondary"
-                type="button"
-                onClick={() => {
-                  pipelineStore.getState().revert(dealId);
-                  close();
-                }}
-              >
-                {isBulk
-                  ? isUndo
-                    ? 'Skip Undo'
-                    : 'Skip this record'
-                  : isUndo
-                    ? 'Cancel Undo'
-                    : 'Revert change'}
-              </button>
+              {!isUncertain && (
+                <button
+                  className="button button-secondary"
+                  type="button"
+                  onClick={() => {
+                    pipelineStore.getState().revert(dealId);
+                    close();
+                  }}
+                >
+                  {isBulk
+                    ? isUndo
+                      ? 'Skip Undo'
+                      : 'Skip this record'
+                    : isUndo
+                      ? 'Cancel Undo'
+                      : 'Revert change'}
+                </button>
+              )}
             </>
           )}
         </footer>

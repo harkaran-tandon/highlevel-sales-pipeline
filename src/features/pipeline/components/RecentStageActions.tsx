@@ -43,7 +43,7 @@ function RecentStageAction({
         type="button"
         onClick={() => onReview(entry.dealId)}
       >
-        Review Undo
+        {mutation.status === 'uncertain' ? 'Check Undo status' : 'Review Undo'}
       </button>
     );
   }
@@ -187,9 +187,11 @@ export default function RecentStageActions({
             >
               {mutation.status === 'conflict'
                 ? `Review conflict · ${deal.name}`
-                : operation.mode === 'undo'
-                  ? `Review Undo · ${deal.name}`
-                  : `Review failed save · ${deal.name}`}
+                : mutation.status === 'uncertain'
+                  ? `Check save status · ${deal.name}`
+                  : operation.mode === 'undo'
+                    ? `Review Undo · ${deal.name}`
+                    : `Review failed save · ${deal.name}`}
             </button>
           )}
         </span>

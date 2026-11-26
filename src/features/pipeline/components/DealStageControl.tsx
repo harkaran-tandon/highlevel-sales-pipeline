@@ -93,20 +93,25 @@ export function DealSaveStatus({ deal, onReview }: DealSaveStatusProps) {
   }
 
   const conflict = mutation.status === 'conflict';
+  const uncertain = mutation.status === 'uncertain';
   return (
     <span aria-live="polite" className="save-status-announcement" role="status">
       <button
-        aria-label={`${conflict ? 'Review conflict' : 'Review failed save'} for ${deal.name}`}
-        className={`save-status-button${conflict ? ' is-conflict' : ' is-failed'}`}
+        aria-label={`${conflict ? 'Review conflict' : uncertain ? 'Check save status' : 'Review failed save'} for ${deal.name}`}
+        className={`save-status-button${conflict ? ' is-conflict' : uncertain ? ' is-uncertain' : ' is-failed'}`}
         type="button"
         onClick={() => onReview(deal.id)}
       >
-        {conflict ? (
+        {conflict || uncertain ? (
           <TriangleAlert size={13} aria-hidden="true" />
         ) : (
           <AlertCircle size={13} aria-hidden="true" />
         )}
-        {conflict ? 'Conflict · Review' : 'Not saved · Review'}
+        {conflict
+          ? 'Conflict · Review'
+          : uncertain
+            ? 'Save status · Check'
+            : 'Not saved · Review'}
       </button>
     </span>
   );

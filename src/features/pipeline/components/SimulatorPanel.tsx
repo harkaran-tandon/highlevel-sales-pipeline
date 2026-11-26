@@ -363,7 +363,8 @@ export default function SimulatorPanel({ onClose }: SimulatorPanelProps) {
             <div>
               <h3>Save testing</h3>
               <p>
-                One-shot controls are consumed by the next eligible request.
+                Failure and conflict apply to the next eligible request;
+                response dropping waits for a successful individual save.
               </p>
             </div>
           </div>
@@ -388,10 +389,21 @@ export default function SimulatorPanel({ onClose }: SimulatorPanelProps) {
                 <span className="simulator-armed">Armed</span>
               )}
             </button>
+            <button
+              className="button button-secondary"
+              type="button"
+              onClick={() => pipelineSimulator.armDropNextSaveResponse()}
+            >
+              Drop next individual save response
+              {snapshot.dropNextSaveResponseArmed && (
+                <span className="simulator-armed">Armed</span>
+              )}
+            </button>
           </div>
           <p className="simulator-help">
             Fail-next and conflict controls affect the next eligible table save.
-            Fail-next takes precedence if both controls are armed.
+            Fail-next takes precedence if both controls are armed. Response
+            dropping applies only to individual saves, not bulk batches.
           </p>
         </section>
 

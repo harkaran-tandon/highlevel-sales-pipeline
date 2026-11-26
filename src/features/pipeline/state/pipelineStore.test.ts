@@ -149,6 +149,69 @@ describe('pipeline mutation store', () => {
     });
   });
 
+  it('keeps an uncertain save locked until the same operation is confirmed', async () => {
+    const api = createApi();
+    api.armDropNextSaveResponse();
+    const store = createPipelineStore(api, {
+      createOperationId: createIdFactory(),
+    });
+    const requestSpy = vi.spyOn(api, 'updateDealStage');
+
+    const uncertain = await store
+      .getState()
+      .saveStage('OP-STORE-1', 'contacted');
+
+    expect(uncertain?.type).toBe('uncertain_outcome');
+    expect(store.getState().mutationStates.get('OP-STORE-1')).toMatchObject({
+      status: 'uncertain',
+      retryable: true,
+    });
+    expect(api.getDeal('OP-STORE-1')).toMatchObject({
+      stage: 'contacted',
+      version: 2,
+    });
+
+    store.getState().revert('OP-STORE-1');
+    expect(store.getState().mutationStates.get('OP-STORE-1')?.status).toBe(
+      'uncertain',
+    );
+
+    const confirmed = await store.getState().retry('OP-STORE-1');
+
+    expect(confirmed?.type).toBe('success');
+    expect(
+      requestSpy.mock.calls.map(([request]) => request.operationId),
+    ).toEqual(['store-operation-1', 'store-operation-1']);
+    expect(api.getDeal('OP-STORE-1')?.version).toBe(2);
+    expect(store.getState().mutationStates.has('OP-STORE-1')).toBe(false);
+    expect(store.getState().undoHistory).toHaveLength(1);
+  });
+
+  it('confirms an uncertain save from its matching local operation event', async () => {
+    const api = createApi();
+    api.armDropNextSaveResponse();
+    const store = createPipelineStore(api, {
+      createOperationId: createIdFactory(),
+    });
+    store.getState().connect();
+
+    await store.getState().saveStage('OP-STORE-1', 'contacted');
+    expect(store.getState().mutationStates.get('OP-STORE-1')?.status).toBe(
+      'uncertain',
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(store.getState().mutationStates.has('OP-STORE-1')).toBe(false);
+    expect(store.getState().pendingIntentions.has('OP-STORE-1')).toBe(false);
+    expect(getCommittedDeal(store.getState(), 'OP-STORE-1')).toMatchObject({
+      stage: 'contacted',
+      version: 2,
+    });
+    expect(store.getState().undoHistory).toHaveLength(1);
+    store.getState().disconnect();
+  });
+
   it('turns a retried failed save into an explicit conflict', async () => {
     const api = createApi();
     api.armFailNextSave();
@@ -666,6 +729,87 @@ describe('pipeline mutation store', () => {
       pending: 0,
       processing: 0,
     });
+  });
+
+  it('stops scheduling bulk batches and accounts for deals never started', async () => {
+    const pendingDelays: Array<ReturnType<typeof deferred<void>>> = [];
+    let holdRequests = true;
+    const api = new FakePipelineApi(
+      Array.from({ length: 1_000 }, (_, index) =>
+        makeDeal({ id: `OP-STOP-${index}` }),
+      ),
+      OWNERS,
+      {
+        random: () => 0.5,
+        now: () => REFERENCE + 100_000,
+        sleep: () => {
+          if (!holdRequests) return Promise.resolve();
+          const delay = deferred<void>();
+          pendingDelays.push(delay);
+          return delay.promise;
+        },
+      },
+    );
+    api.setNetworkSettings({
+      minimumLatencyMs: 0,
+      maximumLatencyMs: 0,
+      failureProbability: 0,
+      offline: false,
+    });
+    const store = createPipelineStore(api, {
+      createOperationId: createIdFactory(),
+    });
+    const batchSpy = vi.spyOn(api, 'updateDealStages');
+    const run = store.getState().startBulk(
+      Array.from({ length: 1_000 }, (_, index) => `OP-STOP-${index}`),
+      'contacted',
+    );
+
+    expect(pendingDelays).toHaveLength(3);
+    store.getState().stopBulk();
+    expect(store.getState().bulkOperation?.phase).toBe('stopping');
+    pendingDelays.splice(0).forEach((delay) => delay.resolve());
+    await run;
+
+    expect(batchSpy).toHaveBeenCalledTimes(3);
+    expect(store.getState().bulkOperation).toMatchObject({
+      phase: 'stopped',
+      counts: {
+        succeeded: 600,
+        pending: 0,
+        processing: 0,
+        not_processed: 400,
+      },
+    });
+    expect(store.getState().bulkLockedIds.size).toBe(0);
+    expect(store.getState().mutationStates.size).toBe(0);
+    expect(api.getDeal('OP-STOP-0')).toMatchObject({ stage: 'contacted' });
+    expect(api.getDeal('OP-STOP-999')).toMatchObject({ stage: 'new_lead' });
+
+    api.simulateTeammateUpdate('OP-STOP-999');
+    holdRequests = false;
+    await store.getState().resumeBulkRemaining();
+
+    const resumedRequest = batchSpy.mock.calls
+      .slice(3)
+      .flatMap(([requests]) => requests)
+      .find((request) => request.dealId === 'OP-STOP-999');
+    expect(resumedRequest).toMatchObject({
+      operationId: 'store-operation-1:record:999',
+      expectedVersion: 1,
+    });
+    expect(store.getState().bulkOperation).toMatchObject({
+      phase: 'complete',
+      counts: {
+        succeeded: 999,
+        conflict: 1,
+        not_processed: 0,
+      },
+    });
+    expect(api.getDeal('OP-STOP-999')?.version).toBe(2);
+    expect(store.getState().mutationStates.get('OP-STOP-999')?.status).toBe(
+      'conflict',
+    );
   });
 
   it('prevents a local save racing a record reserved by a running bulk job', async () => {

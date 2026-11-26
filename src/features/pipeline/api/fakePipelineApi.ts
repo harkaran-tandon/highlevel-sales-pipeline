@@ -7,6 +7,7 @@ import {
 } from './simulationSettings';
 import { MAX_STAGE_UPDATE_BATCH_SIZE } from './apiTypes';
 import type {
+  BatchStageUpdateResult,
   DealChangedEvent,
   InvalidRequestReason,
   NetworkFailureReason,
@@ -35,9 +36,10 @@ interface OperationRecord {
   fingerprint: string;
   pending?: Promise<StageUpdateResult>;
   successfulResult?: Extract<StageUpdateResult, { type: 'success' }>;
+  awaitingConfirmation?: boolean;
 }
 
-const DEFAULT_MAX_REMEMBERED_OPERATIONS = 2000;
+const DEFAULT_MAX_REMEMBERED_OPERATIONS = 50_000;
 
 function defaultSleep(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -74,6 +76,7 @@ export class FakePipelineApi {
   };
   private failNextSaveArmed = false;
   private conflictNextSaveArmed = false;
+  private dropNextSaveResponseArmed = false;
   private offlineEpoch = 0;
 
   constructor(
@@ -135,6 +138,7 @@ export class FakePipelineApi {
       network: { ...this.networkSettings },
       failNextSaveArmed: this.failNextSaveArmed,
       conflictNextSaveArmed: this.conflictNextSaveArmed,
+      dropNextSaveResponseArmed: this.dropNextSaveResponseArmed,
     };
   }
 
@@ -162,10 +166,24 @@ export class FakePipelineApi {
     this.emitControlsChanged();
   }
 
+  armDropNextSaveResponse(): void {
+    this.dropNextSaveResponseArmed = true;
+    this.emitControlsChanged();
+  }
+
+  acknowledgeOperation(operationId: string): void {
+    const operation = this.operations.get(operationId);
+    if (!operation || !operation.awaitingConfirmation) return;
+    operation.awaitingConfirmation = false;
+    this.touchOperation(operationId, operation);
+    this.pruneOperations();
+  }
+
   resetSimulationControls(): void {
     this.networkSettings = { ...DEFAULT_NETWORK_SETTINGS };
     this.failNextSaveArmed = false;
     this.conflictNextSaveArmed = false;
+    this.dropNextSaveResponseArmed = false;
     this.emitControlsChanged();
   }
 
@@ -188,6 +206,8 @@ export class FakePipelineApi {
         );
       }
       if (remembered.successfulResult) {
+        remembered.awaitingConfirmation = false;
+        this.pruneOperations();
         return Promise.resolve(this.cloneSuccess(remembered.successfulResult));
       }
       if (remembered.pending) return remembered.pending;
@@ -223,6 +243,21 @@ export class FakePipelineApi {
     ).then((result) => {
       if (result.type === 'success') {
         operation.successfulResult = this.cloneSuccess(result);
+        if (this.dropNextSaveResponseArmed) {
+          this.dropNextSaveResponseArmed = false;
+          operation.awaitingConfirmation = true;
+          this.emitControlsChanged();
+          const uncertainResult: Extract<
+            StageUpdateResult,
+            { type: 'uncertain_outcome' }
+          > = {
+            type: 'uncertain_outcome',
+            operationId: requestSnapshot.operationId,
+            dealId: requestSnapshot.dealId,
+            retryable: true,
+          };
+          return uncertainResult;
+        }
       }
       return result;
     });
@@ -238,7 +273,7 @@ export class FakePipelineApi {
 
   updateDealStages(
     requests: readonly StageUpdateRequest[],
-  ): Promise<StageUpdateResult[]> {
+  ): Promise<BatchStageUpdateResult[]> {
     if (requests.length > MAX_STAGE_UPDATE_BATCH_SIZE) {
       return Promise.reject(
         new RangeError(
@@ -248,14 +283,15 @@ export class FakePipelineApi {
     }
 
     const snapshots = requests.map((request) => ({ ...request }));
-    const results: Array<Promise<StageUpdateResult> | undefined> = Array(
+    const results: Array<Promise<BatchStageUpdateResult> | undefined> = Array(
       snapshots.length,
     );
     const fresh: Array<{
       index: number;
       request: StageUpdateRequest;
       operation: OperationRecord;
-      resolve: (result: StageUpdateResult) => void;
+      resolve: (result: BatchStageUpdateResult) => void;
+      pending: Promise<BatchStageUpdateResult>;
     }> = [];
     const seenInBatch = new Set<string>();
 
@@ -277,11 +313,25 @@ export class FakePipelineApi {
             this.invalidResult(request, 'operation_id_reused'),
           );
         } else if (remembered.successfulResult) {
+          remembered.awaitingConfirmation = false;
+          this.pruneOperations();
           results[index] = Promise.resolve(
             this.cloneSuccess(remembered.successfulResult),
           );
         } else if (remembered.pending) {
-          results[index] = remembered.pending;
+          results[index] = remembered.pending.then(
+            (result): BatchStageUpdateResult => {
+              if (result.type !== 'uncertain_outcome') return result;
+              if (!remembered.successfulResult) {
+                throw new Error(
+                  'A dropped response did not retain its successful result.',
+                );
+              }
+              remembered.awaitingConfirmation = false;
+              this.pruneOperations();
+              return this.cloneSuccess(remembered.successfulResult);
+            },
+          );
         }
       }
 
@@ -290,21 +340,20 @@ export class FakePipelineApi {
         const duplicate = fresh.find(
           (entry) => entry.request.operationId === request.operationId,
         );
-        if (duplicate)
-          results[index] = this.operations.get(request.operationId)?.pending;
+        if (duplicate) results[index] = duplicate.pending;
         continue;
       }
 
       seenInBatch.add(request.operationId);
       const operation = remembered ?? { fingerprint };
       this.operations.set(request.operationId, operation);
-      let resolve!: (result: StageUpdateResult) => void;
-      const pending = new Promise<StageUpdateResult>((resolvePromise) => {
+      let resolve!: (result: BatchStageUpdateResult) => void;
+      const pending = new Promise<BatchStageUpdateResult>((resolvePromise) => {
         resolve = resolvePromise;
       });
       operation.pending = pending;
       results[index] = pending;
-      fresh.push({ index, request, operation, resolve });
+      fresh.push({ index, request, operation, resolve, pending });
     }
 
     if (fresh.length === 0) {
@@ -334,7 +383,7 @@ export class FakePipelineApi {
         delete entry.operation.pending;
       }
       this.pruneOperations();
-      return Promise.all(results as Promise<StageUpdateResult>[]);
+      return Promise.all(results as Promise<BatchStageUpdateResult>[]);
     }
 
     const settingsAtStart = { ...this.networkSettings };
@@ -365,7 +414,7 @@ export class FakePipelineApi {
       }
 
       for (const [freshIndex, entry] of fresh.entries()) {
-        let result: StageUpdateResult;
+        let result: BatchStageUpdateResult;
         try {
           if (
             this.networkSettings.offline ||
@@ -443,7 +492,7 @@ export class FakePipelineApi {
       this.pruneOperations();
     });
     this.pruneOperations();
-    return Promise.all(results as Promise<StageUpdateResult>[]);
+    return Promise.all(results as Promise<BatchStageUpdateResult>[]);
   }
 
   simulateTeammateUpdate(dealId?: string): TeammateUpdate {
@@ -600,7 +649,7 @@ export class FakePipelineApi {
   private invalidResult(
     request: StageUpdateRequest,
     reason: InvalidRequestReason,
-  ): StageUpdateResult {
+  ): Extract<StageUpdateResult, { type: 'invalid_request' }> {
     return {
       type: 'invalid_request',
       operationId:
@@ -613,7 +662,7 @@ export class FakePipelineApi {
   private networkFailure(
     request: StageUpdateRequest,
     reason: NetworkFailureReason,
-  ): StageUpdateResult {
+  ): Extract<StageUpdateResult, { type: 'network_failure' }> {
     return {
       type: 'network_failure',
       operationId: request.operationId,
@@ -689,7 +738,8 @@ export class FakePipelineApi {
   private pruneOperations(): void {
     while (this.operations.size > this.maxRememberedOperations) {
       const oldestSettled = [...this.operations].find(
-        ([, operation]) => !operation.pending,
+        ([, operation]) =>
+          !operation.pending && !operation.awaitingConfirmation,
       );
       if (!oldestSettled) return;
       this.operations.delete(oldestSettled[0]);

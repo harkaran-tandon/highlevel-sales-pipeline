@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useStore } from 'zustand';
-import { AlertTriangle, Check, RotateCcw, X } from 'lucide-react';
+import { AlertTriangle, Check, RotateCcw, Square, X } from 'lucide-react';
 import { DEAL_STAGE_BY_ID } from '../constants';
 import {
   getBulkRecord,
@@ -225,9 +225,14 @@ export default function BulkOperationPanel() {
     counts.failed +
     counts.conflict +
     counts.skipped +
-    counts.invalid;
+    counts.invalid +
+    counts.not_processed;
   const undoPhase =
-    operation.phase === 'undoing' || operation.phase === 'retrying_undo';
+    operation.phase === 'undoing' ||
+    operation.phase === 'retrying_undo' ||
+    (operation.phase === 'stopping' &&
+      (operation.stoppingFrom === 'undoing' ||
+        operation.stoppingFrom === 'retrying_undo'));
   const total = undoPhase
     ? Object.values(operation.undoCounts).reduce((sum, count) => sum + count, 0)
     : operation.total;
@@ -236,13 +241,16 @@ export default function BulkOperationPanel() {
       operation.undoCounts.failed +
       operation.undoCounts.conflict +
       operation.undoCounts.skipped +
-      operation.undoCounts.invalid
+      operation.undoCounts.invalid +
+      operation.undoCounts.not_processed
     : completed;
   const processing = undoPhase
     ? operation.undoCounts.processing
     : counts.processing;
   const percent = total === 0 ? 100 : Math.floor((processed / total) * 100);
-  const running = operation.phase !== 'complete';
+  const running =
+    operation.phase !== 'complete' && operation.phase !== 'stopped';
+  const stopping = operation.phase === 'stopping';
   const stageLabel = formatStage(operation.targetStage);
   const canDismiss =
     !running &&
@@ -255,10 +263,14 @@ export default function BulkOperationPanel() {
     (dealId) => getBulkRecord(operation, dealId)?.undoStatus === undefined,
   ).length;
   const runningSummary = undoPhase
-    ? `Undoing ${formatCount(total, 'deal')}`
-    : operation.phase === 'resolving'
-      ? `Resolving ${formatCount(total, 'conflict')}`
-      : `${operation.phase === 'retrying' ? 'Retrying' : 'Moving'} ${formatCount(operation.total, 'deal')} to ${stageLabel}`;
+    ? stopping
+      ? 'Stopping after current requests settle'
+      : `Undoing ${formatCount(total, 'deal')}`
+    : stopping
+      ? 'Stopping after current requests settle'
+      : operation.phase === 'resolving'
+        ? `Resolving ${formatCount(total, 'conflict')}`
+        : `${operation.phase === 'retrying' ? 'Retrying' : 'Moving'} ${formatCount(operation.total, 'deal')} to ${stageLabel}`;
 
   return (
     <>
@@ -272,18 +284,18 @@ export default function BulkOperationPanel() {
             <strong aria-atomic="true" aria-live="polite" role="status">
               {running
                 ? runningSummary
-                : `Bulk move to ${stageLabel} · ${operation.total.toLocaleString()} selected`}
+                : `Bulk move to ${stageLabel} · ${operation.total.toLocaleString()} selected${operation.phase === 'stopped' ? ' · Stopped' : ''}`}
             </strong>
             <span>
               {running
-                ? `${processed.toLocaleString()} of ${total.toLocaleString()} completed · ${processing.toLocaleString()} processing · ${percent}%`
-                : `${counts.succeeded.toLocaleString()} updated · ${counts.failed.toLocaleString()} failed · ${counts.conflict.toLocaleString()} conflicts · ${counts.skipped.toLocaleString()} skipped · ${counts.invalid.toLocaleString()} invalid`}
+                ? `${processed.toLocaleString()} of ${total.toLocaleString()} settled · ${processing.toLocaleString()} processing · ${percent}%`
+                : `${counts.succeeded.toLocaleString()} updated · ${counts.failed.toLocaleString()} failed · ${counts.conflict.toLocaleString()} conflicts · ${counts.skipped.toLocaleString()} skipped · ${counts.invalid.toLocaleString()} invalid · ${counts.not_processed.toLocaleString()} not started`}
             </span>
           </div>
           {running && (
             <span className="bulk-running-indicator">
               <span className="status-indicator" />
-              In progress
+              {stopping ? 'Stopping' : 'In progress'}
             </span>
           )}
         </div>
@@ -301,9 +313,37 @@ export default function BulkOperationPanel() {
               ` · ${operation.undoCounts.failed.toLocaleString()} failed`}
             {operation.undoCounts.conflict > 0 &&
               ` · ${operation.undoCounts.conflict.toLocaleString()} conflicts`}
+            {operation.undoCounts.not_processed > 0 &&
+              ` · ${operation.undoCounts.not_processed.toLocaleString()} not started`}
           </p>
         )}
         <div className="bulk-operation-actions">
+          {!running &&
+            counts.not_processed + operation.undoCounts.not_processed > 0 && (
+              <button
+                className="button button-secondary"
+                type="button"
+                onClick={() =>
+                  void pipelineStore.getState().resumeBulkRemaining()
+                }
+              >
+                Resume{' '}
+                {(
+                  counts.not_processed + operation.undoCounts.not_processed
+                ).toLocaleString()}{' '}
+                not started
+              </button>
+            )}
+          {running && !stopping && (
+            <button
+              className="button button-secondary"
+              type="button"
+              onClick={() => pipelineStore.getState().stopBulk()}
+            >
+              <Square size={14} aria-hidden="true" />
+              Stop after current requests
+            </button>
+          )}
           {counts.failed > 0 && !running && (
             <button
               className="button button-secondary"
@@ -362,6 +402,13 @@ export default function BulkOperationPanel() {
           <p className="bulk-operation-notice">
             Failures are not committed; conflicts are unresolved. Successful
             records are not retried.
+          </p>
+        )}
+        {operation.phase === 'stopped' && (
+          <p className="bulk-operation-notice" role="status">
+            Requests already in flight were settled. Not-started deals were left
+            unchanged. Resume uses their captured versions, so intervening
+            teammate updates are reported as conflicts rather than overwritten.
           </p>
         )}
       </section>

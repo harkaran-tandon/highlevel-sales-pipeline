@@ -358,6 +358,66 @@ describe('FakePipelineApi concurrency and idempotency', () => {
     expect(api.getDeal('OP-TEST-1')?.version).toBe(2);
   });
 
+  it('replays a saved operation after its first response is dropped', async () => {
+    const api = createApi([makeDeal()], { maxRememberedOperations: 1 });
+    api.armDropNextSaveResponse();
+
+    const uncertain = await api.updateDealStage(request());
+
+    expect(uncertain).toMatchObject({
+      type: 'uncertain_outcome',
+      operationId: 'operation-1',
+      retryable: true,
+    });
+    expect(api.getDeal('OP-TEST-1')).toMatchObject({
+      stage: 'contacted',
+      version: 2,
+    });
+    expect(api.getSimulatorControls().dropNextSaveResponseArmed).toBe(false);
+
+    await api.updateDealStage(
+      request({
+        operationId: 'operation-2',
+        targetStage: 'demo_done',
+        expectedVersion: 2,
+      }),
+    );
+    const replay = await api.updateDealStage(request());
+
+    expect(replay).toMatchObject({
+      type: 'success',
+      operationId: 'operation-1',
+      changed: true,
+      deal: { stage: 'contacted', version: 2 },
+    });
+    expect(api.getDeal('OP-TEST-1')).toMatchObject({
+      stage: 'demo_done',
+      version: 3,
+    });
+  });
+
+  it('does not consume response dropping on a bulk batch', async () => {
+    const api = createApi();
+    api.armDropNextSaveResponse();
+    const batchResult = await api.updateDealStages([
+      request({ operationId: 'batch-operation' }),
+    ]);
+
+    expect(batchResult[0]).toMatchObject({ type: 'success' });
+    expect(api.getSimulatorControls().dropNextSaveResponseArmed).toBe(true);
+    expect(
+      await api.updateDealStage(
+        request({
+          operationId: 'single-operation',
+          expectedVersion: 2,
+          targetStage: 'demo_done',
+        }),
+      ),
+    ).toMatchObject({
+      type: 'uncertain_outcome',
+    });
+  });
+
   it('rejects reuse of an operation ID with a different payload', async () => {
     const api = createApi();
     await api.updateDealStage(request());
@@ -719,6 +779,7 @@ describe('teammate simulation', () => {
       teammateIntervalMs: 5000,
       failNextSaveArmed: false,
       conflictNextSaveArmed: false,
+      dropNextSaveResponseArmed: false,
     });
     simulator.dispose();
     expect(vi.getTimerCount()).toBe(0);

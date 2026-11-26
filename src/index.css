@@ -1416,6 +1416,10 @@ select:disabled {
   color: #92400e;
 }
 
+.save-status-button.is-uncertain {
+  color: #92400e;
+}
+
 .save-status-button:hover {
   background: #f8fafc;
   border-color: var(--border);

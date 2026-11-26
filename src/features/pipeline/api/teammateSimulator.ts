@@ -90,6 +90,10 @@ export class TeammateSimulator {
     this.api.armConflictNextSave();
   }
 
+  armDropNextSaveResponse(): void {
+    this.api.armDropNextSaveResponse();
+  }
+
   triggerTeammateUpdate(dealId?: string): Deal {
     return this.recordTeammateUpdate(this.api.simulateTeammateUpdate(dealId));
   }

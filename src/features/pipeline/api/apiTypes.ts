@@ -29,6 +29,12 @@ export type StageUpdateResult =
       changed: boolean;
     }
   | {
+      type: 'uncertain_outcome';
+      operationId: string;
+      dealId: string;
+      retryable: true;
+    }
+  | {
       type: 'network_failure';
       operationId: string;
       dealId: string;
@@ -49,6 +55,11 @@ export type StageUpdateResult =
       dealId: string;
       reason: InvalidRequestReason;
     };
+
+export type BatchStageUpdateResult = Exclude<
+  StageUpdateResult,
+  { type: 'uncertain_outcome' }
+>;
 
 export type DealChangeSource = 'local-user' | 'teammate';
 
@@ -74,6 +85,7 @@ export interface SimulatorControlsSnapshot {
   network: NetworkSimulationSettings;
   failNextSaveArmed: boolean;
   conflictNextSaveArmed: boolean;
+  dropNextSaveResponseArmed: boolean;
 }
 
 export interface TeammateUpdate {

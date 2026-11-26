@@ -3,6 +3,7 @@ import { CURRENT_USER_ID } from '../constants';
 import { fakePipelineApi } from '../api/pipelineSimulation';
 import {
   MAX_STAGE_UPDATE_BATCH_SIZE,
+  type BatchStageUpdateResult,
   type DealChangedEvent,
   type StageUpdateRequest,
   type StageUpdateResult,
@@ -16,7 +17,7 @@ export const BULK_MAX_CONCURRENT_BATCHES = 3;
 export const LARGE_BULK_CONFIRMATION_THRESHOLD = 100;
 const MAX_BULK_RECORDS = 50_000;
 
-export type MutationStatus = 'saving' | 'failed' | 'conflict';
+export type MutationStatus = 'saving' | 'failed' | 'conflict' | 'uncertain';
 export type MutationMode = 'stage' | 'undo' | 'bulk' | 'bulk_undo';
 export type BulkRecordStatus =
   | 'pending'
@@ -25,8 +26,11 @@ export type BulkRecordStatus =
   | 'failed'
   | 'conflict'
   | 'skipped'
-  | 'invalid';
+  | 'invalid'
+  | 'not_processed';
 export type BulkDisposition = 'keep_latest' | 'apply_intended';
+type RunningBulkPhase =
+  'moving' | 'retrying' | 'resolving' | 'undoing' | 'retrying_undo';
 
 export interface BulkCounts {
   pending: number;
@@ -36,6 +40,7 @@ export interface BulkCounts {
   conflict: number;
   skipped: number;
   invalid: number;
+  not_processed: number;
 }
 
 export interface BulkRecord {
@@ -64,7 +69,10 @@ export interface BulkOperation {
     | 'resolving'
     | 'undoing'
     | 'retrying_undo'
+    | 'stopping'
+    | 'stopped'
     | 'complete';
+  stoppingFrom?: RunningBulkPhase;
   batches: ReadonlyMap<number, readonly BulkRecord[]>;
   recordPositions: ReadonlyMap<
     string,
@@ -156,6 +164,8 @@ export interface PipelineStoreState {
   retryBulkUndo: () => Promise<void>;
   skipBulkDeal: (dealId: string) => void;
   dismissBulk: () => void;
+  stopBulk: () => void;
+  resumeBulkRemaining: () => Promise<void>;
 }
 
 export interface PipelineStoreOptions {
@@ -173,6 +183,7 @@ type PipelineApi = Pick<
   | 'getSimulatorControls'
   | 'subscribe'
   | 'subscribeSimulatorControls'
+  | 'acknowledgeOperation'
   | 'updateDealStage'
   | 'updateDealStages'
 >;
@@ -285,6 +296,7 @@ function emptyBulkCounts(): BulkCounts {
     conflict: 0,
     skipped: 0,
     invalid: 0,
+    not_processed: 0,
   };
 }
 
@@ -299,6 +311,22 @@ function moveBulkCount(
     [from]: counts[from] - 1,
     [to]: counts[to] + 1,
   };
+}
+
+function isBulkOperationSettled(phase: BulkOperation['phase']): boolean {
+  return phase === 'complete' || phase === 'stopped';
+}
+
+function isBulkOperationActive(
+  phase: BulkOperation['phase'],
+): phase is RunningBulkPhase {
+  return (
+    phase === 'moving' ||
+    phase === 'retrying' ||
+    phase === 'resolving' ||
+    phase === 'undoing' ||
+    phase === 'retrying_undo'
+  );
 }
 
 export function getBulkRecord(
@@ -345,6 +373,7 @@ export function createPipelineStore(
 
   const store = createStore<PipelineStoreState>()((set, get) => {
     let bulkQueueRunning = false;
+    const bulkStopRequested = new Set<string>();
     let connected = false;
     let everConnected = false;
     let networkOffline = api.getSimulatorControls().network.offline;
@@ -353,6 +382,7 @@ export function createPipelineStore(
     let unsubscribeControls: (() => void) | undefined;
     let eventFlushTimer: ReturnType<typeof setTimeout> | undefined;
     const queuedEvents = new Map<string, DealChangedEvent>();
+    const queuedOperationEvents = new Map<string, DealChangedEvent>();
 
     function mergeAuthoritativeSnapshots(
       deals: readonly Deal[],
@@ -385,16 +415,78 @@ export function createPipelineStore(
 
     function flushQueuedEvents(): void {
       eventFlushTimer = undefined;
-      if (!connected || networkOffline || queuedEvents.size === 0) {
+      if (
+        !connected ||
+        networkOffline ||
+        (queuedEvents.size === 0 && queuedOperationEvents.size === 0)
+      ) {
         queuedEvents.clear();
+        queuedOperationEvents.clear();
         return;
       }
-      const events = [...queuedEvents.values()];
+      const operationEvents = [...queuedOperationEvents.values()];
+      const eventsByDealId = new Map(queuedEvents);
       queuedEvents.clear();
+      queuedOperationEvents.clear();
+      for (const event of operationEvents) {
+        const latest = eventsByDealId.get(event.dealId);
+        if (!latest || event.version > latest.version) {
+          eventsByDealId.set(event.dealId, event);
+        }
+      }
       const current = get();
       const changedDeals: Deal[] = [];
       const teammateChanges = new Map(current.teammateChanges);
-      for (const event of events) {
+      const pendingIntentions = new Map(current.pendingIntentions);
+      const mutationStates = new Map(current.mutationStates);
+      const operationMetadata = new Map(current.operationMetadata);
+      let undoHistory = current.undoHistory;
+      let confirmedOperation = false;
+
+      for (const event of operationEvents) {
+        if (event.source !== 'local-user' || !event.operationId) continue;
+        const operation = operationMetadata.get(event.dealId);
+        if (
+          operation?.request.operationId !== event.operationId ||
+          event.deal.stage !== operation.request.targetStage ||
+          event.version <= operation.request.expectedVersion
+        ) {
+          continue;
+        }
+        api.acknowledgeOperation(event.operationId);
+        if (operation.mode === 'stage') {
+          const previousDeal = getCommittedDeal(current, event.dealId);
+          if (
+            previousDeal &&
+            event.version > operation.request.expectedVersion
+          ) {
+            const undoEntry: UndoEntry = {
+              operationId: event.operationId,
+              dealId: event.dealId,
+              dealName: previousDeal.name,
+              previousStage: operation.previousStage,
+              committedStage: event.deal.stage,
+              expectedVersion: event.version,
+            };
+            undoHistory = [
+              undoEntry,
+              ...undoHistory.filter((entry) => entry.dealId !== event.dealId),
+            ].slice(0, undoLimit);
+          }
+        } else if (operation.mode === 'undo' && operation.undoEntryId) {
+          undoHistory = undoHistory.filter(
+            (entry) => entry.operationId !== operation.undoEntryId,
+          );
+        } else {
+          continue;
+        }
+        pendingIntentions.delete(event.dealId);
+        mutationStates.delete(event.dealId);
+        operationMetadata.delete(event.dealId);
+        confirmedOperation = true;
+      }
+
+      for (const event of eventsByDealId.values()) {
         const existing = getCommittedDeal(current, event.dealId);
         if (!existing || event.version <= existing.version) continue;
         changedDeals.push(event.deal);
@@ -407,14 +499,24 @@ export function createPipelineStore(
           });
         }
       }
-      if (changedDeals.length === 0) return;
+      if (changedDeals.length === 0 && !confirmedOperation) return;
       set({
-        committedBuckets: updateCommittedBucketsBatch(
-          current.committedBuckets,
-          changedDeals,
-        ),
-        committedRevision: current.committedRevision + 1,
+        ...(changedDeals.length > 0
+          ? {
+              committedBuckets: updateCommittedBucketsBatch(
+                current.committedBuckets,
+                changedDeals,
+              ),
+              committedRevision: current.committedRevision + 1,
+            }
+          : {}),
         teammateChanges,
+        pendingIntentions,
+        mutationStates,
+        operationMetadata,
+        undoHistory,
+        displayOrderRevision:
+          current.displayOrderRevision + (confirmedOperation ? 1 : 0),
         lastSynchronizedAt: now(),
       });
     }
@@ -424,6 +526,15 @@ export function createPipelineStore(
       const queued = queuedEvents.get(event.dealId);
       if (!queued || event.version > queued.version) {
         queuedEvents.set(event.dealId, event);
+      }
+      if (event.operationId) {
+        const operation = get().operationMetadata.get(event.dealId);
+        if (
+          operation?.request.operationId === event.operationId &&
+          (operation.mode === 'stage' || operation.mode === 'undo')
+        ) {
+          queuedOperationEvents.set(event.operationId, event);
+        }
       }
       if (eventFlushTimer === undefined) {
         eventFlushTimer = setTimeout(flushQueuedEvents, 0);
@@ -508,6 +619,7 @@ export function createPipelineStore(
       unsubscribeControls?.();
       unsubscribeControls = undefined;
       queuedEvents.clear();
+      queuedOperationEvents.clear();
       if (eventFlushTimer !== undefined) {
         clearTimeout(eventFlushTimer);
         eventFlushTimer = undefined;
@@ -606,6 +718,19 @@ export function createPipelineStore(
         return result;
       }
 
+      if (result.type === 'uncertain_outcome') {
+        const mutationStates = new Map(current.mutationStates);
+        mutationStates.set(dealId, {
+          status: 'uncertain',
+          operationId: request.operationId,
+          reason:
+            'The server may have saved this change, but its response was not received. Check the same save status to confirm without repeating the change.',
+          retryable: result.retryable,
+        });
+        set({ mutationStates });
+        return result;
+      }
+
       if (
         result.type === 'network_failure' ||
         result.type === 'invalid_request'
@@ -672,7 +797,7 @@ export function createPipelineStore(
     function updateBulkRecords(
       operationId: string,
       items: readonly BulkQueueItem[],
-      results: readonly StageUpdateResult[],
+      results: readonly BatchStageUpdateResult[],
     ): void {
       const current = get();
       const operation = current.bulkOperation;
@@ -893,6 +1018,65 @@ export function createPipelineStore(
       });
     }
 
+    function markBulkNotProcessed(
+      operationId: string,
+      items: readonly BulkQueueItem[],
+    ): void {
+      const current = get();
+      const operation = current.bulkOperation;
+      if (!operation || operation.id !== operationId) return;
+      const changedRecords = new Map<number, Map<number, BulkRecord>>();
+      const pendingIntentions = new Map(current.pendingIntentions);
+      const mutationStates = new Map(current.mutationStates);
+      const operationMetadata = new Map(current.operationMetadata);
+      let counts = operation.counts;
+      let undoCounts = operation.undoCounts;
+
+      for (const item of items) {
+        const position = operation.recordPositions.get(item.dealId);
+        const record = getBulkRecord(operation, item.dealId);
+        if (!position || !record) continue;
+        const isUndo = item.mode === 'bulk_undo';
+        const status = isUndo
+          ? (record.undoStatus ?? 'pending')
+          : record.status;
+        if (status !== 'pending') continue;
+        const updatedRecord: BulkRecord = {
+          ...record,
+          reason: 'Not started because the bulk operation was stopped.',
+          ...(isUndo
+            ? { undoStatus: 'not_processed' }
+            : { status: 'not_processed' }),
+        };
+        const batch = changedRecords.get(position.batchIndex) ?? new Map();
+        batch.set(position.recordIndex, updatedRecord);
+        changedRecords.set(position.batchIndex, batch);
+        if (isUndo) {
+          undoCounts = moveBulkCount(undoCounts, status, 'not_processed');
+        } else {
+          counts = moveBulkCount(counts, status, 'not_processed');
+        }
+        pendingIntentions.delete(item.dealId);
+        mutationStates.delete(item.dealId);
+        operationMetadata.delete(item.dealId);
+      }
+
+      const batches = new Map(operation.batches);
+      for (const [batchIndex, updates] of changedRecords) {
+        const nextBatch = [...(operation.batches.get(batchIndex) ?? [])];
+        for (const [recordIndex, record] of updates) {
+          nextBatch[recordIndex] = record;
+        }
+        batches.set(batchIndex, nextBatch);
+      }
+      set({
+        bulkOperation: { ...operation, batches, counts, undoCounts },
+        pendingIntentions,
+        mutationStates,
+        operationMetadata,
+      });
+    }
+
     async function runBulkQueue(
       operationId: string,
       items: readonly BulkQueueItem[],
@@ -915,8 +1099,9 @@ export function createPipelineStore(
       const existing = get().bulkOperation;
       if (!existing || existing.id !== operationId) return;
       bulkQueueRunning = true;
+      bulkStopRequested.delete(operationId);
       set({
-        bulkOperation: { ...existing, phase },
+        bulkOperation: { ...existing, phase, stoppingFrom: undefined },
         bulkLockedIds: lockIds,
       });
 
@@ -928,6 +1113,7 @@ export function createPipelineStore(
         let nextBatch = 0;
         const processNext = async (): Promise<void> => {
           while (nextBatch < batches.length) {
+            if (bulkStopRequested.has(operationId)) return;
             const batchIndex = nextBatch;
             nextBatch += 1;
             const batch = batches[batchIndex];
@@ -954,7 +1140,7 @@ export function createPipelineStore(
             }
             set({ pendingIntentions, mutationStates, operationMetadata });
 
-            let results: StageUpdateResult[];
+            let results: BatchStageUpdateResult[];
             try {
               results = await api.updateDealStages(
                 processing.map((item) => item.request),
@@ -965,11 +1151,11 @@ export function createPipelineStore(
                   ? error.message
                   : 'Unexpected batch error.';
               results = processing.map((item) => ({
-                type: 'network_failure',
+                type: 'network_failure' as const,
                 operationId: item.request.operationId,
                 dealId: item.dealId,
                 reason: 'simulated_failure',
-                retryable: true,
+                retryable: true as const,
               }));
               console.error('Bulk stage-update batch failed.', reason);
             }
@@ -987,15 +1173,27 @@ export function createPipelineStore(
         const finalState = get();
         const finalOperation = finalState.bulkOperation;
         if (!finalOperation || finalOperation.id !== operationId) return;
-        const remainingLocks = new Set(finalState.bulkLockedIds);
+        const stopped = bulkStopRequested.has(operationId);
+        if (stopped) {
+          markBulkNotProcessed(operationId, batches.slice(nextBatch).flat());
+        }
+        const settledState = get();
+        const settledOperation = settledState.bulkOperation;
+        if (!settledOperation || settledOperation.id !== operationId) return;
+        const remainingLocks = new Set(settledState.bulkLockedIds);
         items.forEach((item) => remainingLocks.delete(item.dealId));
         set({
-          bulkOperation: { ...finalOperation, phase: 'complete' },
+          bulkOperation: {
+            ...settledOperation,
+            phase: stopped ? 'stopped' : 'complete',
+            stoppingFrom: undefined,
+          },
           bulkLockedIds: remainingLocks,
-          displayOrderRevision: finalState.displayOrderRevision + 1,
+          displayOrderRevision: settledState.displayOrderRevision + 1,
         });
       } finally {
         bulkQueueRunning = false;
+        bulkStopRequested.delete(operationId);
       }
     }
 
@@ -1077,7 +1275,11 @@ export function createPipelineStore(
         const current = get();
         const status = current.mutationStates.get(dealId);
         const operation = current.operationMetadata.get(dealId);
-        if (status?.status !== 'failed' || !status.retryable || !operation) {
+        if (
+          (status?.status !== 'failed' && status?.status !== 'uncertain') ||
+          !status.retryable ||
+          !operation
+        ) {
           return Promise.resolve(null);
         }
         if (operation.mode === 'bulk' || operation.mode === 'bulk_undo') {
@@ -1090,6 +1292,7 @@ export function createPipelineStore(
 
       revert: (dealId) => {
         const current = get();
+        if (current.mutationStates.get(dealId)?.status === 'uncertain') return;
         const operation = current.operationMetadata.get(dealId);
         if (operation?.mode === 'bulk' || operation?.mode === 'bulk_undo') {
           get().skipBulkDeal(dealId);
@@ -1313,7 +1516,7 @@ export function createPipelineStore(
 
       retryBulkFailures: async () => {
         const operation = get().bulkOperation;
-        if (!operation || operation.phase !== 'complete') return;
+        if (!operation || !isBulkOperationSettled(operation.phase)) return;
         const items = makeBulkQueueItems(
           operation,
           operation.failedIds,
@@ -1331,7 +1534,7 @@ export function createPipelineStore(
         const metadata = current.operationMetadata.get(dealId);
         if (
           !operation ||
-          operation.phase !== 'complete' ||
+          !isBulkOperationSettled(operation.phase) ||
           mutation?.status !== 'failed' ||
           !mutation.retryable ||
           !metadata ||
@@ -1363,7 +1566,7 @@ export function createPipelineStore(
         if (
           !operation ||
           !record ||
-          operation.phase !== 'complete' ||
+          !isBulkOperationSettled(operation.phase) ||
           mutation?.status !== 'conflict' ||
           !metadata ||
           (metadata.mode !== 'bulk' && metadata.mode !== 'bulk_undo')
@@ -1454,7 +1657,7 @@ export function createPipelineStore(
         const operation = current.bulkOperation;
         if (
           !operation ||
-          operation.phase !== 'complete' ||
+          !isBulkOperationSettled(operation.phase) ||
           operation.succeededIds.length === 0 ||
           operation.undoInProgress
         ) {
@@ -1523,7 +1726,7 @@ export function createPipelineStore(
 
       retryBulkUndo: async () => {
         const operation = get().bulkOperation;
-        if (!operation || operation.phase !== 'complete') return;
+        if (!operation || !isBulkOperationSettled(operation.phase)) return;
         const items = operation.undoIds.flatMap((dealId) => {
           const record = getBulkRecord(operation, dealId);
           return record?.undoStatus === 'failed' && record.undoRequest
@@ -1559,7 +1762,7 @@ export function createPipelineStore(
         const position = operation?.recordPositions.get(dealId);
         if (
           !operation ||
-          operation.phase !== 'complete' ||
+          !isBulkOperationSettled(operation.phase) ||
           !record ||
           !position ||
           mutation?.status !== 'failed' ||
@@ -1612,7 +1815,7 @@ export function createPipelineStore(
         const operation = get().bulkOperation;
         if (
           !operation ||
-          operation.phase !== 'complete' ||
+          !isBulkOperationSettled(operation.phase) ||
           operation.counts.failed > 0 ||
           operation.counts.conflict > 0 ||
           operation.undoCounts.failed > 0 ||
@@ -1622,6 +1825,104 @@ export function createPipelineStore(
           return;
         }
         set({ bulkOperation: null, bulkLockedIds: new Set() });
+      },
+
+      stopBulk: () => {
+        const operation = get().bulkOperation;
+        if (
+          !bulkQueueRunning ||
+          !operation ||
+          !isBulkOperationActive(operation.phase)
+        ) {
+          return;
+        }
+        bulkStopRequested.add(operation.id);
+        set({
+          bulkOperation: {
+            ...operation,
+            phase: 'stopping',
+            stoppingFrom: operation.phase,
+          },
+        });
+      },
+
+      resumeBulkRemaining: async () => {
+        const operation = get().bulkOperation;
+        if (
+          !operation ||
+          !isBulkOperationSettled(operation.phase) ||
+          bulkQueueRunning
+        ) {
+          return;
+        }
+
+        const batches = new Map(operation.batches);
+        const moveItems: BulkQueueItem[] = [];
+        const undoItems: BulkQueueItem[] = [];
+        let counts = operation.counts;
+        let undoCounts = operation.undoCounts;
+        for (const [batchIndex, sourceBatch] of operation.batches) {
+          const batch = [...sourceBatch];
+          for (const [recordIndex, record] of sourceBatch.entries()) {
+            if (record.status === 'not_processed' && record.request) {
+              batch[recordIndex] = {
+                ...record,
+                status: 'pending',
+                reason: undefined,
+              };
+              counts = moveBulkCount(counts, 'not_processed', 'pending');
+              moveItems.push({
+                dealId: record.dealId,
+                request: record.request,
+                previousStage: record.previousStage,
+                mode: 'bulk',
+              });
+            }
+            if (record.undoStatus === 'not_processed' && record.undoRequest) {
+              batch[recordIndex] = {
+                ...batch[recordIndex],
+                undoStatus: 'pending',
+                reason: undefined,
+              };
+              undoCounts = moveBulkCount(
+                undoCounts,
+                'not_processed',
+                'pending',
+              );
+              undoItems.push({
+                dealId: record.dealId,
+                request: record.undoRequest,
+                previousStage: record.undoPreviousStage ?? record.previousStage,
+                mode: 'bulk_undo',
+              });
+            }
+          }
+          batches.set(batchIndex, batch);
+        }
+
+        if (moveItems.length === 0 && undoItems.length === 0) return;
+        set({
+          bulkOperation: {
+            ...operation,
+            batches,
+            counts,
+            undoCounts,
+            undoInProgress: undoItems.length > 0,
+          },
+        });
+        if (undoItems.length > 0) {
+          await runBulkQueue(operation.id, undoItems, 'undoing');
+          const completedUndo = get().bulkOperation;
+          if (completedUndo?.id === operation.id) {
+            set({
+              bulkOperation: { ...completedUndo, undoInProgress: false },
+            });
+            if (completedUndo.phase === 'stopped') return;
+          }
+        }
+        if (moveItems.length > 0) {
+          await runBulkQueue(operation.id, moveItems, 'moving');
+        }
       },
     };
   });

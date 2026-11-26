@@ -45,18 +45,19 @@ Items remain unchecked until the complete behavior is implemented and validated.
 
 - [x] Initialize independent authoritative server records from the existing dataset using copied records in a deal-ID Map.
 - [x] Return safe record copies and support efficient keyed record lookup.
-- [x] Define typed asynchronous mutation success, network failure, conflict, and invalid-request outcomes.
+- [x] Define typed asynchronous mutation success, network failure, uncertain outcome, conflict, and invalid-request outcomes.
 - [x] Validate deal, stage, actor, expected version, and operation ID before simulation.
 - [x] Simulate configurable latency, random pre-commit failures, offline requests, and offline transitions during in-flight requests.
 - [x] Check the latest authoritative version after latency and commit synchronously; stale concurrent writes cannot both succeed.
 - [x] Define no-op stage updates, including stale-version conflict behavior.
-- [x] Implement bounded successful-operation idempotency, concurrent duplicate sharing, payload mismatch rejection, and same-payload retry after pre-commit failure.
+- [x] Implement bounded successful-operation idempotency (50,000 recent IDs), concurrent duplicate sharing, payload mismatch rejection, and same-payload retry after pre-commit failure; retain unconfirmed dropped-response results until replay.
 - [x] Emit safe typed change events after commits only; isolate listeners and support unsubscribe.
 - [x] Implement teammate server updates with valid teammate actors, version increments, event delivery, configurable automatic interval, manual trigger, and timer cleanup.
 - [x] Provide adjustable network, teammate, deterministic failure/conflict, and reset controls in an accessible Simulator dialog.
 - [x] Explain that in-app simulated teammate changes synchronize while online, offline changes reconcile on reconnect, and a page refresh resets simulated server state.
 - [x] Reconcile individual save results, conflict snapshots, and subscribed teammate events with version-aware merges; preserve pending intentions and mutation state during reconciliation.
 - [x] Add user-facing single-deal stage changes, Retry, Undo, and explicit conflict resolution.
+- [x] Keep an uncertain save intention locked until the same operation ID is replayed or a matching commit event confirms it; never represent it as a definite failure.
 
 ## Performance
 
@@ -84,6 +85,7 @@ Items remain unchecked until the complete behavior is implemented and validated.
 - [x] Preserve successful changes when other records fail and report accurate totals.
 - [x] Retry failed records only and report conflicts separately.
 - [x] Offer safe Undo for successfully updated records.
+- [x] Stop scheduling bulk batches safely, settle in-flight work, account for untouched records, and resume only their original version-checked requests.
 - [x] Guard against accidental large destructive stage changes.
 
 ## Collaboration and simulation
@@ -108,6 +110,7 @@ Items remain unchecked until the complete behavior is implemented and validated.
 - [x] Handle offline scenarios, network failures, and recovery without showing unsaved changes as saved.
 - [ ] Provide meaningful loading, empty, and error states.
 - [x] Add automated tests for prioritization, filtering, mutation outcomes, retries, Undo, stale responses, independent concurrent saves, partial bulk results, bounded 50,000-record bulk operations, and keyboard navigation/range-selection helpers. Browser smoke validation covers keyboard interactions; full assistive-technology testing remains a limitation.
+- [x] Test dropped-response replay, uncertain-state recovery, event confirmation, bulk stop/resume, and version conflicts during resume. Bulk dropped-response simulation remains deferred.
 - [x] Clean up timers and subscriptions when their owners unmount or simulations stop.
 - [x] Document material trade-offs, assumptions, and limitations honestly.
 
