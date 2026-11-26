@@ -85,10 +85,15 @@ select:disabled {
 }
 
 .app-shell {
-  min-height: 100vh;
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .app-header {
+  flex: 0 0 58px;
   height: 58px;
   padding: 0 34px;
   display: flex;
@@ -260,14 +265,19 @@ select:disabled {
 
 .main-content {
   width: min(100% - 68px, 1530px);
-  min-height: calc(100vh - 58px);
+  height: calc(100vh - 58px);
+  height: calc(100dvh - 58px);
+  min-height: 0;
+  flex: 1 1 auto;
   margin: 0 auto;
   padding: 22px 0 16px;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .page-heading {
+  flex: 0 0 auto;
   margin-bottom: 16px;
   display: flex;
   align-items: flex-end;
@@ -340,6 +350,7 @@ select:disabled {
 }
 
 .metrics-grid {
+  flex: 0 0 auto;
   margin-bottom: 14px;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -439,6 +450,7 @@ select:disabled {
 }
 
 .pipeline-overview {
+  flex: 0 0 auto;
   margin-bottom: 12px;
   padding: 12px 15px 10px;
   border: 1px solid var(--border);
@@ -561,10 +573,10 @@ select:disabled {
 }
 
 .workspace-panel {
-  flex: 1 0 auto;
+  flex: 1 1 0;
   display: flex;
   flex-direction: column;
-  min-height: 490px;
+  min-height: 0;
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -899,29 +911,46 @@ select:disabled {
 }
 
 .table-scroll-region {
-  flex: 1 0 auto;
-  min-height: 300px;
-  overflow-x: auto;
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
   border-top: 1px solid var(--border);
 }
 
 .deal-table {
+  --deal-table-columns: 38px minmax(220px, 1.8fr) minmax(125px, 1fr)
+    minmax(120px, 0.9fr) minmax(145px, 1.1fr) minmax(130px, 1fr)
+    minmax(115px, 0.9fr) minmax(125px, 1fr);
+
+  display: block;
   width: 100%;
   min-width: 1120px;
-  border-collapse: separate;
-  border-spacing: 0;
   text-align: left;
 }
 
 .deal-table thead {
   position: sticky;
-  z-index: 1;
+  z-index: 2;
   top: 0;
+  display: block;
+  width: 100%;
+  background: #f8fafc;
+}
+
+.deal-table thead tr,
+.deal-table tbody tr {
+  display: grid;
+  width: 100%;
+  grid-template-columns: var(--deal-table-columns);
 }
 
 .deal-table th {
+  min-width: 0;
   height: 36px;
   padding: 0 10px;
+  display: flex;
+  align-items: center;
   border-bottom: 1px solid var(--border);
   background: #f8fafc;
   color: #64748b;
@@ -947,6 +976,7 @@ select:disabled {
 
 .deal-table .numeric-column {
   text-align: right;
+  justify-content: flex-end;
 }
 
 .deal-table th.numeric-column,
@@ -954,26 +984,48 @@ select:disabled {
   padding-right: 16px;
 }
 
+.deal-table tbody {
+  position: relative;
+  display: block;
+  width: 100%;
+}
+
+.deal-table tbody tr {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  background: var(--surface);
+}
+
 .deal-table td {
+  min-width: 0;
   height: 56px;
   padding: 7px 10px;
-  border-bottom: 1px solid #edf1f5;
-  background: var(--surface);
+  display: flex;
+  align-items: center;
+  background: transparent;
   color: #334155;
   font-size: 12px;
   white-space: nowrap;
 }
 
-.deal-table tbody tr:last-child td {
-  border-bottom: 0;
+.deal-table tbody tr::after {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  border-bottom: 1px solid #edf1f5;
+  content: '';
+  pointer-events: none;
 }
 
-.deal-table tbody tr:hover td {
+.deal-table tbody tr:hover {
   background: #f8fafc;
 }
 
-.deal-table tbody tr.is-selected td,
-.deal-table tbody tr.is-selected:hover td {
+.deal-table tbody tr.is-selected,
+.deal-table tbody tr.is-selected:hover {
   background: #f2f7ff;
 }
 
@@ -986,8 +1038,12 @@ select:disabled {
   cursor: pointer;
 }
 
-.deal-cell {
+.deal-table td.deal-cell {
+  align-items: flex-start;
   max-width: 310px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
 }
 
 .deal-title {
@@ -1109,6 +1165,7 @@ select:disabled {
 }
 
 .workspace-footer {
+  flex: 0 0 auto;
   min-height: 36px;
   padding: 0 16px;
   display: flex;
@@ -1120,6 +1177,7 @@ select:disabled {
 }
 
 .page-footer {
+  flex: 0 0 auto;
   min-height: 34px;
   padding: 16px 2px 0;
   display: flex;
@@ -1454,6 +1512,12 @@ select:disabled {
     min-width: 360px;
   }
 
+  .app-shell {
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
+  }
+
   .app-header {
     height: 54px;
     padding: 0 14px;
@@ -1489,7 +1553,11 @@ select:disabled {
 
   .main-content {
     width: calc(100% - 28px);
+    height: auto;
+    min-height: 0;
+    flex: 0 0 auto;
     padding-top: 22px;
+    overflow: visible;
   }
 
   .page-heading {
@@ -1553,7 +1621,12 @@ select:disabled {
   }
 
   .workspace-panel {
-    min-height: 450px;
+    min-height: 600px;
+    flex: 0 0 auto;
+  }
+
+  .table-scroll-region {
+    min-height: 320px;
   }
 
   .workspace-topline {

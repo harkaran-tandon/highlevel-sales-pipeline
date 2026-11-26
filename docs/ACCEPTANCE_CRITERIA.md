@@ -24,8 +24,22 @@ Items remain unchecked until the complete behavior is implemented and validated.
 - [x] Validate unique IDs, valid owner references, valid timestamp ordering, whole-dollar values, and initial version 1.
 - [x] Centralize and test date classification, filtering, sorting, human-readable follow-up labels, and full-dataset metrics.
 - [x] Connect the generated dataset to metrics, distribution, views, filters, and sorting.
-- [x] Cap rendered table rows at 100 and disclose the matching count and pending virtualization.
-- [ ] Implement virtualization for large result sets.
+- [x] Previously cap rendered rows at 100 while disclosing matching counts (superseded by Phase 6 virtualization).
+- [x] Implement virtualization for large result sets.
+
+## Phase 6 virtualized table
+
+- [x] Virtualize the full filtered and sorted collection with TanStack React Virtual.
+- [x] Remove the 100-row rendering limit and keep mounted rows proportional to the viewport plus overscan.
+- [x] Use stable deal IDs as virtual row keys and expose scroll-to-index/deal-ID methods.
+- [x] Keep the table header sticky within one horizontal/vertical row scroller; constrain layout so the table takes remaining viewport height.
+- [x] Preserve semantic table roles/headings, full row counts, row indexes, labels, selected styling, and focus visibility.
+- [x] Select all matching deals, including unmounted rows, and support indeterminate and individual deselection states.
+- [x] Preserve selection while scrolling/sorting; clear it when filters or view scope changes.
+- [x] Reset scroll to the beginning when filters, view, search, or sorting changes; preserve scroll for selection and Simulator open/close.
+- [x] Report the visible row range and full matching count; report zero matching deals for empty results.
+- [x] Compact-format the open pipeline value and expose the exact USD amount accessibly.
+- [x] Validate 50,000-row navigation, mounted DOM row count, responsiveness, and scrolling at desktop, laptop, and mobile widths.
 
 ## Phase 5 fake API and simulator
 

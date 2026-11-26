@@ -44,8 +44,12 @@ function compareAttentionPriority(
   if (leftPriority !== rightPriority) return leftPriority - rightPriority;
 
   if (left.nextFollowUpAt !== null && right.nextFollowUpAt !== null) {
-    if (left.nextFollowUpAt !== right.nextFollowUpAt) {
-      return left.nextFollowUpAt - right.nextFollowUpAt;
+    const calendarDayDifference = getLocalCalendarDayDifference(
+      left.nextFollowUpAt,
+      right.nextFollowUpAt,
+    );
+    if (calendarDayDifference !== 0) {
+      return calendarDayDifference;
     }
   } else if (left.nextFollowUpAt === null && right.nextFollowUpAt !== null) {
     return 1;

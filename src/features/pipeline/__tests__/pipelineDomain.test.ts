@@ -318,6 +318,31 @@ describe('deal filtering, sorting, and metrics', () => {
     ]);
   });
 
+  it('uses deal value instead of time-of-day when follow-ups share a calendar date', () => {
+    const lowerValue = makeDeal({
+      id: 'OP-000010',
+      nextFollowUpAt: localDateOffset(-2, 8),
+      value: 10_000,
+    });
+    const higherValue = makeDeal({
+      id: 'OP-000011',
+      nextFollowUpAt: localDateOffset(-2, 17),
+      value: 20_000,
+    });
+    const earlierDate = makeDeal({
+      id: 'OP-000012',
+      nextFollowUpAt: localDateOffset(-3, 23),
+      value: 1_000,
+    });
+
+    expect(
+      sortDeals([lowerValue, higherValue, earlierDate], {
+        order: 'attention_priority',
+        referenceTimestamp: REFERENCE,
+      }).map((deal) => deal.id),
+    ).toEqual([earlierDate.id, higherValue.id, lowerValue.id]);
+  });
+
   it('returns a sorted copy without mutating its input', () => {
     const input = [...testDeals];
     const originalOrder = input.map((deal) => deal.id);
