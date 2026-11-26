@@ -812,6 +812,81 @@ describe('pipeline mutation store', () => {
     );
   });
 
+  it('keeps move work resumable when a resumed Undo is stopped', async () => {
+    const pendingDelays: Array<ReturnType<typeof deferred<void>>> = [];
+    let holdRequests = true;
+    const deals = Array.from({ length: 1_600 }, (_, index) =>
+      makeDeal({ id: `OP-RESUME-${index}` }),
+    );
+    const api = new FakePipelineApi(deals, OWNERS, {
+      random: () => 0.5,
+      now: () => REFERENCE + 100_000,
+      sleep: () => {
+        if (!holdRequests) return Promise.resolve();
+        const delay = deferred<void>();
+        pendingDelays.push(delay);
+        return delay.promise;
+      },
+    });
+    api.setNetworkSettings({
+      minimumLatencyMs: 0,
+      maximumLatencyMs: 0,
+      failureProbability: 0,
+      offline: false,
+    });
+    const store = createPipelineStore(api, {
+      createOperationId: createIdFactory(),
+    });
+    const settle = async (count: number) => {
+      pendingDelays.splice(0, count).forEach((delay) => delay.resolve());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+
+    const move = store.getState().startBulk(
+      deals.map((deal) => deal.id),
+      'contacted',
+    );
+    await settle(3);
+    await settle(1);
+    store.getState().stopBulk();
+    await settle(3);
+    await move;
+    expect(store.getState().bulkOperation?.counts).toMatchObject({
+      succeeded: 1_400,
+      not_processed: 200,
+    });
+
+    const undo = store.getState().undoBulk();
+    expect(pendingDelays).toHaveLength(3);
+    store.getState().stopBulk();
+    await settle(3);
+    await undo;
+    expect(store.getState().bulkOperation?.undoCounts).toMatchObject({
+      succeeded: 600,
+      not_processed: 800,
+    });
+
+    const resumeUndo = store.getState().resumeBulkRemaining();
+    expect(pendingDelays).toHaveLength(3);
+    store.getState().stopBulk();
+    await settle(3);
+    await resumeUndo;
+    expect(store.getState().bulkOperation).toMatchObject({
+      phase: 'stopped',
+      counts: { pending: 0, not_processed: 200 },
+      undoCounts: { pending: 0, not_processed: 200 },
+    });
+
+    holdRequests = false;
+    await store.getState().resumeBulkRemaining();
+    expect(store.getState().bulkOperation).toMatchObject({
+      phase: 'complete',
+      counts: { succeeded: 1_600, pending: 0, not_processed: 0 },
+      undoCounts: { succeeded: 1_400, pending: 0, not_processed: 0 },
+    });
+    expect(store.getState().bulkLockedIds.size).toBe(0);
+  });
+
   it('prevents a local save racing a record reserved by a running bulk job', async () => {
     const delay = deferred<void>();
     const api = new FakePipelineApi(

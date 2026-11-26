@@ -40,7 +40,7 @@ The product should address these customer pains:
 - Support keyboard-driven operation.
 - Provide adjustable controls for the fake API simulation.
 
-## Planned workflows and product decisions
+## Product workflows and decisions
 
 The primary experience is a **table-first workspace** with a compact pipeline-stage overview. Do not build a separate Kanban view. A table better supports information density, large datasets, filtering, sorting, bulk selection, keyboard access, and deal comparison.
 
@@ -49,7 +49,7 @@ The primary experience is a **table-first workspace** with a compact pipeline-st
 The following are product decisions for this project, not externally mandated assignment requirements:
 
 - A deal is **stagnant** when it is open and has not been updated for 30 days. Won and Lost deals are excluded from stagnant views.
-- **Updated Today** uses the browser's local timezone.
+- **Updated Today** uses the browser's local timezone. Day-sensitive views and metrics refresh at local midnight, including when a backgrounded tab returns after the local date changes.
 - Automatic teammate simulation defaults to an interval of 5 seconds; the interval will be configurable in the planned simulator.
 - The simulated current user is one of the 20 pipeline owners.
 - The default landing view is the simulated current user's open deals with due or overdue follow-ups.

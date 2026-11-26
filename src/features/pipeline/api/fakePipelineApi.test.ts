@@ -600,6 +600,35 @@ describe('FakePipelineApi batch stage updates', () => {
     expect(api.getDeals().map((deal) => deal.version)).toEqual([2, 2, 2]);
   });
 
+  it('rejects duplicate operation IDs with different payloads in one batch', async () => {
+    const api = createApi(batchDeals);
+    const result = await api.updateDealStages([
+      request({
+        operationId: 'duplicate-operation',
+        dealId: 'OP-BATCH-1',
+      }),
+      request({
+        operationId: 'duplicate-operation',
+        dealId: 'OP-BATCH-2',
+        targetStage: 'demo_done',
+      }),
+    ]);
+
+    expect(result[0]).toMatchObject({
+      type: 'success',
+      deal: { id: 'OP-BATCH-1', stage: 'contacted' },
+    });
+    expect(result[1]).toMatchObject({
+      type: 'invalid_request',
+      dealId: 'OP-BATCH-2',
+      reason: 'operation_id_reused',
+    });
+    expect(api.getDeal('OP-BATCH-2')).toMatchObject({
+      stage: 'new_lead',
+      version: 1,
+    });
+  });
+
   it('fails all uncommitted records offline and rejects oversized batches', async () => {
     const api = createApi(batchDeals);
     api.setNetworkSettings({

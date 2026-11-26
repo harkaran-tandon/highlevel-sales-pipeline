@@ -147,3 +147,10 @@ Run relevant lint, type, build, and test validation after implementation changes
 - Cross-tab synchronization remains deferred because tabs do not share an authoritative server. `BroadcastChannel` alone could copy stale client snapshots without atomic version checks and would falsely imply production collaboration.
 - A broader bulk lost-response simulator remains deferred. Batch API semantics currently return per-record outcomes and do not have a transport boundary that can lose selected responses after commit; the deterministic lost-response exercise is limited to individual saves and same-ID replay.
 - Full screen-reader/assistive-technology compatibility testing remains deferred to manual platform testing. Automated semantic/keyboard checks and integrated-browser smoke tests do not establish compatibility with actual assistive technologies.
+
+### Phase 11.4 reliability audit
+
+- Batch idempotency checks the payload fingerprint for every occurrence of an operation ID, including duplicates within a single batch. A duplicate with a different payload is rejected as `operation_id_reused`; it cannot inherit another record's result.
+- Bulk resume transitions only the phase about to run from `not_processed` to `pending`. If resumed Undo is stopped, original move work remains `not_processed` and is eligible for a later resume.
+- Date-sensitive workspace state is refreshed at the next browser-local midnight and after a hidden tab becomes visible on a new local day. Calendar classification uses local calendar dates rather than elapsed 24-hour periods.
+- Real-latency bulk observations and the audit's remaining limitations are recorded in [ENGINEERING_AUDIT.md](./ENGINEERING_AUDIT.md). Browser measurements are local development evidence, not production throughput guarantees.

@@ -13,6 +13,7 @@ import {
   getFollowUpLabel,
   getLocalCalendarDayDifference,
   getLocalDayStart,
+  getNextLocalDayStart,
   isDueToday,
   isOpenDeal,
   isMyNeedsAttention,
@@ -308,9 +309,28 @@ describe('deal date classifications', () => {
     const yesterdayAtEnd = makeDeal({
       updatedAt: getLocalDayStart(REFERENCE) - 1,
     });
-
     expect(isUpdatedToday(todayAtStart, REFERENCE)).toBe(true);
     expect(isUpdatedToday(yesterdayAtEnd, REFERENCE)).toBe(false);
+  });
+
+  it('computes the next local midnight across month, year, and DST boundaries', () => {
+    const monthEnd = new Date(2026, 0, 31, 14).getTime();
+    const yearEnd = new Date(2026, 11, 31, 14).getTime();
+    const beforeSpringDst = new Date(2026, 2, 8, 1, 30).getTime();
+    const nextSpringDay = new Date(2026, 2, 9, 1, 30).getTime();
+
+    expect(new Date(getNextLocalDayStart(monthEnd)).toDateString()).toBe(
+      new Date(2026, 1, 1).toDateString(),
+    );
+    expect(new Date(getNextLocalDayStart(yearEnd)).toDateString()).toBe(
+      new Date(2027, 0, 1).toDateString(),
+    );
+    expect(getLocalCalendarDayDifference(nextSpringDay, beforeSpringDst)).toBe(
+      1,
+    );
+    expect(getNextLocalDayStart(beforeSpringDst)).toBe(
+      getLocalDayStart(nextSpringDay),
+    );
   });
 
   it('measures calendar differences without assuming 24-hour local days', () => {

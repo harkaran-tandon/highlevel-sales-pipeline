@@ -17,7 +17,7 @@ This register records why work was deferred, its product value, implementation c
 - **Complexity:** Medium. The queue must stop dispatching synchronously, settle active batches, release locks for untouched records, and keep progress counts accurate.
 - **Risks:** An interrupted request may already have committed; restarting it with a new payload or rebased version could duplicate or overwrite work.
 - **Decision:** Implement Stop after current requests and Resume not-started. Resume uses only original, never-submitted request snapshots, operation IDs, and expected versions. A concurrent change is reported as a conflict. In-flight requests are never aborted.
-- **Status:** Implemented and covered by deterministic store tests, including a teammate version change before resume.
+- **Status:** Implemented and covered by deterministic store tests, including a teammate version change before resume and stopping a resumed Undo without stranding move work. A real-latency browser run also stopped and resumed a 6,000-record operation; see [ENGINEERING_AUDIT.md](./ENGINEERING_AUDIT.md).
 
 ## Lost individual save responses
 

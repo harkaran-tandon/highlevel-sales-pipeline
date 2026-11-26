@@ -16,6 +16,12 @@ export function getLocalDayStart(timestamp: number): number {
   return date.getTime();
 }
 
+export function getNextLocalDayStart(timestamp: number): number {
+  const date = new Date(timestamp);
+  date.setHours(24, 0, 0, 0);
+  return date.getTime();
+}
+
 function getLocalDayStartOffset(timestamp: number, days: number): number {
   const date = new Date(timestamp);
   date.setHours(0, 0, 0, 0);

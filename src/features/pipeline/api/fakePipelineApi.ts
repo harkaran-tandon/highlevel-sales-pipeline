@@ -293,7 +293,7 @@ export class FakePipelineApi {
       resolve: (result: BatchStageUpdateResult) => void;
       pending: Promise<BatchStageUpdateResult>;
     }> = [];
-    const seenInBatch = new Set<string>();
+    const freshByOperationId = new Map<string, (typeof fresh)[number]>();
 
     for (const [index, request] of snapshots.entries()) {
       const invalidReason = this.validateRequest(request);
@@ -336,15 +336,17 @@ export class FakePipelineApi {
       }
 
       if (results[index]) continue;
-      if (seenInBatch.has(request.operationId)) {
-        const duplicate = fresh.find(
-          (entry) => entry.request.operationId === request.operationId,
-        );
-        if (duplicate) results[index] = duplicate.pending;
+      const duplicate = freshByOperationId.get(request.operationId);
+      if (duplicate) {
+        results[index] =
+          duplicate.operation.fingerprint === fingerprint
+            ? duplicate.pending
+            : Promise.resolve(
+                this.invalidResult(request, 'operation_id_reused'),
+              );
         continue;
       }
 
-      seenInBatch.add(request.operationId);
       const operation = remembered ?? { fingerprint };
       this.operations.set(request.operationId, operation);
       let resolve!: (result: BatchStageUpdateResult) => void;
@@ -353,7 +355,9 @@ export class FakePipelineApi {
       });
       operation.pending = pending;
       results[index] = pending;
-      fresh.push({ index, request, operation, resolve, pending });
+      const entry = { index, request, operation, resolve, pending };
+      fresh.push(entry);
+      freshByOperationId.set(request.operationId, entry);
     }
 
     if (fresh.length === 0) {

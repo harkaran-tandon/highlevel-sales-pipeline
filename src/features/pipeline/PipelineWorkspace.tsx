@@ -32,7 +32,6 @@ import {
 } from 'lucide-react';
 import { CURRENT_USER_ID, DEAL_STAGES } from './constants';
 import { pipelineSimulator } from './api/pipelineSimulation';
-import { INITIAL_REFERENCE_TIMESTAMP } from './data/initialDeals';
 import { OWNERS } from './data/owners';
 import {
   filterDeals,
@@ -44,6 +43,8 @@ import {
 import {
   getFollowUpLabel,
   getLocalCalendarDayDifference,
+  getLocalDayStart,
+  getNextLocalDayStart,
   isUpdatedToday,
 } from './utils/dealDates';
 import {
@@ -384,6 +385,10 @@ export interface PipelineWorkspaceHandle {
 
 const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
   function PipelineWorkspace(_props, ref) {
+    const [referenceTimestamp, setReferenceTimestamp] = useState(() =>
+      Date.now(),
+    );
+    const referenceDayStart = getLocalDayStart(referenceTimestamp);
     const [view, setView] = useState<DealView>('needs_attention');
     const [search, setSearch] = useState('');
     const [stageFilter, setStageFilter] = useState<StageFilter>('all');
@@ -446,6 +451,32 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
     const [recoverableDealIds, setRecoverableDealIds] = useState<string[]>([]);
     const recentStageActionsRef = useRef<HTMLElement>(null);
     const scrollFocusFrameRef = useRef<number | null>(null);
+    useEffect(() => {
+      const currentTime = Date.now();
+      const nextMidnight = getNextLocalDayStart(currentTime);
+      const midnightTimer = setTimeout(
+        () => setReferenceTimestamp(Date.now()),
+        Math.max(0, nextMidnight - currentTime),
+      );
+      const refreshAfterVisibilityChange = () => {
+        if (document.visibilityState !== 'visible') return;
+        const now = Date.now();
+        if (getLocalDayStart(now) !== referenceDayStart) {
+          setReferenceTimestamp(now);
+        }
+      };
+      document.addEventListener(
+        'visibilitychange',
+        refreshAfterVisibilityChange,
+      );
+      return () => {
+        clearTimeout(midnightTimer);
+        document.removeEventListener(
+          'visibilitychange',
+          refreshAfterVisibilityChange,
+        );
+      };
+    }, [referenceDayStart]);
     const committedBuckets = useStore(
       pipelineStore,
       (state) => state.committedBuckets,
@@ -478,23 +509,30 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
     );
 
     const metrics = useMemo(
-      () =>
-        calculatePipelineMetrics(committedDeals, INITIAL_REFERENCE_TIMESTAMP),
-      [committedDeals],
+      () => calculatePipelineMetrics(committedDeals, referenceTimestamp),
+      [committedDeals, referenceTimestamp],
     );
 
     const filterOptions = useMemo(
       () => ({
         view,
         currentUserId: CURRENT_USER_ID,
-        referenceTimestamp: INITIAL_REFERENCE_TIMESTAMP,
+        referenceTimestamp,
         search,
         stage: stageFilter,
         ownerId: ownerFilter,
         followUp: followUpFilter,
         lastUpdated: updatedFilter,
       }),
-      [view, search, stageFilter, ownerFilter, followUpFilter, updatedFilter],
+      [
+        view,
+        search,
+        stageFilter,
+        ownerFilter,
+        followUpFilter,
+        updatedFilter,
+        referenceTimestamp,
+      ],
     );
     const filterOptionsRef = useRef(filterOptions);
     filterOptionsRef.current = filterOptions;
@@ -506,6 +544,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
       followUpFilter,
       updatedFilter,
       sortOrder,
+      referenceDayStart,
     ]);
     const queryKeyRef = useRef(queryKey);
     const orderRevisionRef = useRef(displayOrderRevision);
@@ -523,7 +562,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
       }
       return sortDeals(matchingDeals, {
         order: sortOrder,
-        referenceTimestamp: INITIAL_REFERENCE_TIMESTAMP,
+        referenceTimestamp,
       }).map((deal) => deal.id);
     }, [
       displaySnapshot,
@@ -531,6 +570,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
       displayOrderRevision,
       matchingDeals,
       sortOrder,
+      referenceTimestamp,
     ]);
     useEffect(() => {
       if (
@@ -891,6 +931,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
       followUpFilter,
       updatedFilter,
       sortOrder,
+      referenceDayStart,
     ]);
     useEffect(() => {
       const restore = pendingScrollRestore.current;
@@ -1032,7 +1073,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
       };
       const nextDisplayIds = sortDeals(matchingDeals, {
         order: sortOrder,
-        referenceTimestamp: INITIAL_REFERENCE_TIMESTAMP,
+        referenceTimestamp,
       }).map((deal) => deal.id);
       const focusedIndex = focusedDealId
         ? displayIndexById.get(focusedDealId)
@@ -1682,7 +1723,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
                         <td role="cell">
                           <FollowUpCell
                             deal={deal}
-                            referenceTimestamp={INITIAL_REFERENCE_TIMESTAMP}
+                            referenceTimestamp={referenceTimestamp}
                           />
                         </td>
                         <td role="cell">
@@ -1694,11 +1735,11 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
                               day: 'numeric',
                             }).format(deal.updatedAt)}
                           >
-                            {isUpdatedToday(deal, INITIAL_REFERENCE_TIMESTAMP)
+                            {isUpdatedToday(deal, referenceTimestamp)
                               ? 'Today'
                               : getLocalCalendarDayDifference(
                                     deal.updatedAt,
-                                    INITIAL_REFERENCE_TIMESTAMP,
+                                    referenceTimestamp,
                                   ) === -1
                                 ? 'Yesterday'
                                 : formatShortDate(deal.updatedAt)}

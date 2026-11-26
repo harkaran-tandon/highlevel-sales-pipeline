@@ -4,16 +4,16 @@ Items remain unchecked until the complete behavior is implemented and validated.
 
 ## Product workflows
 
-- [ ] Provide daily deal tracking for Needs Attention, Updated Today, My Deals, and All Deals.
-- [ ] Make prioritization rules clear; include open deals with due or overdue follow-ups in Needs Attention and exclude Won and Lost.
-- [ ] Apply the approved product decisions: Needs Attention initially shows the current user's due/overdue open deals; stagnant means open and not updated for 30 days; Won and Lost are excluded from attention and stagnant views; Updated Today uses browser-local time.
-- [ ] Default Needs Attention to deterministic priority ordering: overdue first, earlier follow-up first, higher value next, then stable deal ID; other views default to Recently Updated unless the user chose a sort for that view.
-- [ ] Use browser-local calendar dates for relative follow-up labels, include the exact date accessibly, and do not imply closed deals need follow-up.
-- [ ] Use USD consistently as an intentional product assumption without currency conversion or switching.
-- [ ] Keep Needs Attention scoped to the current user without an incompatible owner filter; clearing filters preserves the selected view.
-- [ ] Provide useful search, filters, and sorting, including stage, owner, and relevant dates.
-- [ ] Show a compact stage overview alongside the primary table; do not add a separate Kanban view.
-- [ ] Make individual and bulk workflows understandable and efficient.
+- [x] Provide daily deal tracking for Needs Attention, Updated Today, My Deals, and All Deals.
+- [x] Make prioritization rules clear; include open deals with due or overdue follow-ups in Needs Attention and exclude Won and Lost.
+- [x] Apply the approved product decisions: Needs Attention initially shows the current user's due/overdue open deals; stagnant means open and not updated for 30 days; Won and Lost are excluded from attention and stagnant views; Updated Today uses browser-local time.
+- [x] Default Needs Attention to deterministic priority ordering: overdue first, earlier follow-up first, higher value next, then stable deal ID; other views default to Recently Updated unless the user chose a sort for that view.
+- [x] Use browser-local calendar dates for relative follow-up labels, include the exact date accessibly, and do not imply closed deals need follow-up.
+- [x] Use USD consistently as an intentional product assumption without currency conversion or switching.
+- [x] Keep Needs Attention scoped to the current user without an incompatible owner filter; clearing filters preserves the selected view.
+- [x] Provide useful search, filters, and sorting, including stage, owner, and relevant dates.
+- [x] Show a compact stage overview alongside the primary table; do not add a separate Kanban view.
+- [x] Make individual and bulk workflows understandable and efficient.
 
 ## Phase 4 data foundation
 
@@ -63,7 +63,7 @@ Items remain unchecked until the complete behavior is implemented and validated.
 ## Performance
 
 - [x] Load and operate on 50,000 deals, including stages with 10,000 deals.
-- [ ] Virtualize large result sets rather than rendering all rows.
+- [x] Virtualize large result sets rather than rendering all rows.
 - [x] Keep scrolling, search, filtering, sorting, and selection responsive.
 - [x] Run bulk operations in bounded work without blocking interaction or creating an unbounded number of requests/timers.
 
@@ -109,7 +109,7 @@ Items remain unchecked until the complete behavior is implemented and validated.
 ## Reliability and testing
 
 - [x] Handle offline scenarios, network failures, and recovery without showing unsaved changes as saved.
-- [ ] Provide meaningful loading, empty, and error states.
+- [x] Provide meaningful loading, empty, and error states.
 - [x] Add automated tests for prioritization, filtering, mutation outcomes, retries, Undo, stale responses, independent concurrent saves, partial bulk results, bounded 50,000-record bulk operations, and keyboard navigation/range-selection helpers. Browser smoke validation covers keyboard interactions; full assistive-technology testing remains a limitation.
 - [x] Test dropped-response replay, uncertain-state recovery, event confirmation, bulk stop/resume, and version conflicts during resume. Bulk dropped-response simulation remains deferred.
 - [x] Clean up timers and subscriptions when their owners unmount or simulations stop.
