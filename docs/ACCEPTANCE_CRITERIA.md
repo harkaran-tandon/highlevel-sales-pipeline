@@ -22,6 +22,7 @@ Items remain unchecked until the complete behavior is implemented and validated.
 - [x] Generate exactly 50,000 deterministic deals by default, with 20 owners and the specified stage distribution.
 - [x] Support configurable size, seed, and reference timestamp while preserving exact requested totals.
 - [x] Validate unique IDs, valid owner references, valid timestamp ordering, whole-dollar values, and initial version 1.
+- [x] Use deterministic weighted cohorts for owner workload, follow-ups, stage-dependent update/creation ages, and deal values; test distribution ranges without changing dataset size or stage totals.
 - [x] Centralize and test date classification, filtering, sorting, human-readable follow-up labels, and full-dataset metrics.
 - [x] Connect the generated dataset to metrics, distribution, views, filters, and sorting.
 - [x] Previously cap rendered rows at 100 while disclosing matching counts (superseded by Phase 6 virtualization).

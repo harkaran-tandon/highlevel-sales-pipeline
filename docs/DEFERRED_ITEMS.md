@@ -2,6 +2,14 @@
 
 This register records why work was deferred, its product value, implementation complexity and risk, the decision made, and current status. These are implementation decisions and limitations, not additional assignment requirements.
 
+## Empirical calibration of synthetic data
+
+- **Original reason for deferral:** No representative production CRM dataset or verified customer-distribution research is available for this take-home project.
+- **Value:** Empirical calibration could make workload, follow-up, age, and deal-value distributions more representative of a real sales organization.
+- **Complexity:** High without approved, privacy-safe data and an agreed measurement methodology.
+- **Decision:** Use seeded weighted cohorts to provide varied, repeatable workflows while preserving the required dataset size and stage totals. Treat all generated records as illustrative; do not present their distributions as customer behavior or a forecast.
+- **Status:** Weighted synthetic cohorts and deterministic distribution tests are implemented. Empirical calibration remains deferred.
+
 ## Bulk operation cancellation and resume
 
 - **Original reason for deferral:** The bounded worker queue could not safely stop midway without distinguishing queued, in-flight, and settled records. Aborting an API promise would not undo a commit that had already happened.

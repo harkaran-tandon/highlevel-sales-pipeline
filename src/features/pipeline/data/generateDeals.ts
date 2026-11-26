@@ -7,12 +7,7 @@ import {
   STAGE_DISTRIBUTION,
 } from '../constants';
 import { OWNERS } from './owners';
-import type { Deal, DealStage } from '../types';
-
-const DEFAULT_DISTRIBUTION_TOTAL = Object.values(STAGE_DISTRIBUTION).reduce(
-  (total, count) => total + count,
-  0,
-);
+import type { Deal, DealStage, Owner } from '../types';
 
 const COMPANY_PREFIXES = [
   'Northstar',
@@ -68,33 +63,59 @@ const COMPANY_SUFFIXES = [
   'Solutions',
 ] as const;
 
-const OPPORTUNITY_NAMES = [
-  'Regional platform rollout',
-  'Customer data modernization',
-  'Security operations expansion',
-  'Finance workflow automation',
-  'Customer engagement platform',
-  'Enterprise resource planning',
-  'Supply chain visibility',
-  'Analytics and reporting suite',
-  'Identity management rollout',
-  'Digital commerce transformation',
-  'Contact center modernization',
-  'Cloud infrastructure migration',
-  'Workforce planning solution',
-  'Operations management platform',
-  'Multi-region service expansion',
-  'Annual enterprise renewal',
-  'Data governance program',
-  'Field service optimization',
-  'Supplier portal implementation',
-  'Customer support platform',
-  'Business continuity planning',
-  'Product lifecycle management',
-  'Revenue operations tooling',
-  'Warehouse analytics rollout',
-  'Managed services agreement',
+interface OpportunityType {
+  name: string;
+  valueScale: number;
+}
+
+const OPPORTUNITY_TYPES: readonly OpportunityType[] = [
+  { name: 'Enterprise platform rollout', valueScale: 1.2 },
+  { name: 'Annual software renewal', valueScale: 0.85 },
+  { name: 'Cloud infrastructure migration', valueScale: 1.2 },
+  { name: 'Analytics implementation', valueScale: 1 },
+  { name: 'Security platform upgrade', valueScale: 1.15 },
+  { name: 'CRM integration', valueScale: 1 },
+  { name: 'Workflow automation', valueScale: 0.95 },
+  { name: 'Multi-region deployment', valueScale: 1.2 },
+  { name: 'Data warehouse modernization', valueScale: 1.15 },
+  { name: 'Customer support platform', valueScale: 1 },
+  { name: 'Finance systems integration', valueScale: 1.05 },
+  { name: 'Supply chain visibility', valueScale: 1.1 },
+  { name: 'Identity management rollout', valueScale: 1.05 },
+  { name: 'Digital commerce platform', valueScale: 1.1 },
+  { name: 'Contact center modernization', valueScale: 1.1 },
+  { name: 'Workforce planning software', valueScale: 0.95 },
+  { name: 'Operations platform expansion', valueScale: 1.05 },
+  { name: 'Data governance program', valueScale: 1.05 },
+  { name: 'Field service optimization', valueScale: 1 },
+  { name: 'Supplier portal implementation', valueScale: 0.95 },
+  { name: 'Business continuity planning', valueScale: 1 },
+  { name: 'Product lifecycle management', valueScale: 1.1 },
+  { name: 'Revenue operations tooling', valueScale: 0.95 },
+  { name: 'Warehouse analytics rollout', valueScale: 1.05 },
+  { name: 'Managed services agreement', valueScale: 1.1 },
+  { name: 'Cloud security assessment', valueScale: 1.05 },
+  { name: 'Customer data platform', valueScale: 1.05 },
+  { name: 'Service desk consolidation', valueScale: 1 },
+  { name: 'Payment processing upgrade', valueScale: 1.1 },
+  { name: 'Regional network refresh', valueScale: 1.05 },
+  { name: 'Document management rollout', valueScale: 0.95 },
+  { name: 'Marketing automation suite', valueScale: 1 },
+  { name: 'Procurement workflow redesign', valueScale: 1 },
+  { name: 'Financial reporting platform', valueScale: 1.05 },
+  { name: 'Application modernization', valueScale: 1.15 },
+  { name: 'Data protection renewal', valueScale: 0.9 },
+  { name: 'Partner portal expansion', valueScale: 1 },
+  { name: 'Infrastructure support renewal', valueScale: 0.9 },
 ] as const;
+
+type FollowUpKind = 'overdue' | 'today' | 'upcoming' | 'none';
+
+interface WeightedRange {
+  weight: number;
+  minimum: number;
+  maximum: number;
+}
 
 export interface GenerateDealsOptions {
   size?: number;
@@ -113,28 +134,132 @@ function createRandom(seed: number): () => number {
   };
 }
 
-function allocateStageCounts(size: number): Record<DealStage, number> {
-  const stageAllocations = DEAL_STAGES.map((stage, index) => {
-    const exactCount =
-      (size * STAGE_DISTRIBUTION[stage.id]) / DEFAULT_DISTRIBUTION_TOTAL;
-    const count = Math.floor(exactCount);
-    return { stage: stage.id, index, count, remainder: exactCount - count };
-  });
-  const remaining =
-    size -
-    stageAllocations.reduce((total, allocation) => total + allocation.count, 0);
+function randomInteger(
+  minimum: number,
+  maximum: number,
+  random: () => number,
+): number {
+  return minimum + Math.floor(random() * (maximum - minimum + 1));
+}
 
-  const byLargestRemainder = [...stageAllocations].sort(
+function chooseWeightedRange(
+  ranges: readonly WeightedRange[],
+  random: () => number,
+): number {
+  const totalWeight = ranges.reduce((total, range) => total + range.weight, 0);
+  let choice = random() * totalWeight;
+  for (const range of ranges) {
+    choice -= range.weight;
+    if (choice < 0) {
+      return randomInteger(range.minimum, range.maximum, random);
+    }
+  }
+  const lastRange = ranges[ranges.length - 1];
+  return lastRange
+    ? randomInteger(lastRange.minimum, lastRange.maximum, random)
+    : 0;
+}
+
+function shuffle<T>(values: T[], random: () => number): void {
+  for (let index = values.length - 1; index > 0; index -= 1) {
+    const swapIndex = Math.floor(random() * (index + 1));
+    [values[index], values[swapIndex]] = [values[swapIndex], values[index]];
+  }
+}
+
+function allocateProportionally(
+  total: number,
+  weights: readonly number[],
+): number[] {
+  const weightTotal = weights.reduce((sum, weight) => sum + weight, 0);
+  const allocations = weights.map((weight, index) => {
+    const exactCount = (total * weight) / weightTotal;
+    const count = Math.floor(exactCount);
+    return { index, count, remainder: exactCount - count };
+  });
+  let remaining =
+    total - allocations.reduce((sum, allocation) => sum + allocation.count, 0);
+
+  const byLargestRemainder = [...allocations].sort(
     (left, right) =>
       right.remainder - left.remainder || left.index - right.index,
   );
-  for (let index = 0; index < remaining; index += 1) {
-    byLargestRemainder[index].count += 1;
+  for (const allocation of byLargestRemainder) {
+    if (remaining === 0) break;
+    allocation.count += 1;
+    remaining -= 1;
   }
 
+  return allocations.map(({ count }) => count);
+}
+
+function allocateStageCounts(size: number): Record<DealStage, number> {
+  const counts = allocateProportionally(
+    size,
+    DEAL_STAGES.map(({ id }) => STAGE_DISTRIBUTION[id]),
+  );
   return Object.fromEntries(
-    stageAllocations.map(({ stage, count }) => [stage, count]),
+    DEAL_STAGES.map(({ id }, index) => [id, counts[index]]),
   ) as Record<DealStage, number>;
+}
+
+function createOwnerWeights(random: () => number): number[] {
+  return OWNERS.map(() => 0.85 + random() * 0.3);
+}
+
+function createStageOwnerAssignments(
+  stageCounts: Record<DealStage, number>,
+  ownerWeights: readonly number[],
+  random: () => number,
+): {
+  assignments: Map<DealStage, number[]>;
+  openDealCounts: number[];
+} {
+  const assignments = new Map<DealStage, number[]>();
+  const openDealCounts = Array.from({ length: OWNERS.length }, () => 0);
+
+  for (const { id: stage } of DEAL_STAGES) {
+    const ownerCounts = allocateProportionally(
+      stageCounts[stage],
+      ownerWeights,
+    );
+    const stageOwners: number[] = [];
+    for (const [ownerIndex, count] of ownerCounts.entries()) {
+      for (let index = 0; index < count; index += 1) {
+        stageOwners.push(ownerIndex);
+      }
+      if (DEAL_STAGE_BY_ID.get(stage)?.isOpen) {
+        openDealCounts[ownerIndex] += count;
+      }
+    }
+    shuffle(stageOwners, random);
+    assignments.set(stage, stageOwners);
+  }
+
+  return { assignments, openDealCounts };
+}
+
+function createOwnerFollowUpPlans(
+  openDealCounts: readonly number[],
+  random: () => number,
+): FollowUpKind[][] {
+  return openDealCounts.map((count) => {
+    const overdueRate = 0.024 * (0.85 + random() * 0.3);
+    const dueTodayRate = 0.012 * (0.85 + random() * 0.3);
+    const overdueCount = Math.round(count * overdueRate);
+    const dueTodayCount = Math.round(count * dueTodayRate);
+    const noFollowUpCount = Math.round(count * 0.2);
+    const upcomingCount =
+      count - overdueCount - dueTodayCount - noFollowUpCount;
+    const plan: FollowUpKind[] = [
+      ...Array.from({ length: overdueCount }, () => 'overdue' as const),
+      ...Array.from({ length: dueTodayCount }, () => 'today' as const),
+      ...Array.from({ length: upcomingCount }, () => 'upcoming' as const),
+      ...Array.from({ length: noFollowUpCount }, () => 'none' as const),
+    ];
+    shuffle(plan, random);
+    return plan;
+  });
 }
 
 function localDayStart(
@@ -159,76 +284,230 @@ function randomTimestampOnLocalDay(
   return start + Math.floor(random() * (range + 1));
 }
 
-function chooseFollowUp(
-  stage: DealStage,
-  dealIndex: number,
+function chooseFollowUpDate(
+  kind: FollowUpKind,
   referenceTimestamp: number,
   random: () => number,
 ): number | null {
-  const isOpen = DEAL_STAGE_BY_ID.get(stage)?.isOpen ?? false;
-  if (!isOpen) return null;
+  if (kind === 'none') return null;
 
-  const ownerCycle = Math.floor(dealIndex / OWNERS.length) % 10;
-  if (ownerCycle <= 2) {
-    const daysOverdue = 1 + Math.floor(random() * 45);
+  if (kind === 'overdue') {
+    const daysOverdue = chooseWeightedRange(
+      [
+        { weight: 0.5, minimum: 1, maximum: 7 },
+        { weight: 0.3, minimum: 8, maximum: 21 },
+        { weight: 0.15, minimum: 22, maximum: 60 },
+        { weight: 0.05, minimum: 61, maximum: 180 },
+      ],
+      random,
+    );
     return randomTimestampOnLocalDay(referenceTimestamp, -daysOverdue, random);
   }
-  if (ownerCycle === 3) {
+
+  if (kind === 'today') {
     return randomTimestampOnLocalDay(referenceTimestamp, 0, random);
   }
-  if (ownerCycle <= 7) {
-    const daysUntilFollowUp = 1 + Math.floor(random() * 120);
-    return randomTimestampOnLocalDay(
-      referenceTimestamp,
-      daysUntilFollowUp,
+
+  const daysUntilFollowUp = chooseWeightedRange(
+    [
+      { weight: 0.2, minimum: 1, maximum: 1 },
+      { weight: 0.3, minimum: 2, maximum: 7 },
+      { weight: 0.25, minimum: 8, maximum: 30 },
+      { weight: 0.18, minimum: 31, maximum: 120 },
+      { weight: 0.07, minimum: 121, maximum: 365 },
+    ],
+    random,
+  );
+  return randomTimestampOnLocalDay(
+    referenceTimestamp,
+    daysUntilFollowUp,
+    random,
+  );
+}
+
+function stagnantRateForStage(stage: DealStage): number {
+  switch (stage) {
+    case 'new_lead':
+      return 0.31;
+    case 'contacted':
+      return 0.27;
+    case 'demo_done':
+      return 0.23;
+    case 'proposal_sent':
+      return 0.21;
+    case 'negotiation':
+      return 0.19;
+    case 'won':
+      return 0.46;
+    case 'lost':
+      return 0.62;
+  }
+}
+
+function todayActivityRateForStage(stage: DealStage): number {
+  switch (stage) {
+    case 'new_lead':
+      return 0.08;
+    case 'contacted':
+      return 0.09;
+    case 'demo_done':
+      return 0.1;
+    case 'proposal_sent':
+      return 0.11;
+    case 'negotiation':
+      return 0.12;
+    case 'won':
+      return 0.08;
+    case 'lost':
+      return 0.04;
+  }
+}
+
+function chooseUpdateAgeDays(stage: DealStage, random: () => number): number {
+  if (random() < stagnantRateForStage(stage)) {
+    return chooseWeightedRange(
+      [
+        { weight: 0.55, minimum: 31, maximum: 90 },
+        { weight: 0.3, minimum: 91, maximum: 180 },
+        { weight: 0.15, minimum: 181, maximum: 540 },
+      ],
       random,
     );
   }
-  return null;
+
+  if (random() < todayActivityRateForStage(stage)) return 0;
+  if (random() < 0.42) return randomInteger(1, 7, random);
+  return randomInteger(8, 29, random);
+}
+
+function creationLagDaysForStage(
+  stage: DealStage,
+  random: () => number,
+): number {
+  switch (stage) {
+    case 'new_lead':
+      return chooseWeightedRange(
+        [
+          { weight: 0.7, minimum: 0, maximum: 45 },
+          { weight: 0.25, minimum: 46, maximum: 180 },
+          { weight: 0.05, minimum: 181, maximum: 365 },
+        ],
+        random,
+      );
+    case 'contacted':
+      return chooseWeightedRange(
+        [
+          { weight: 0.4, minimum: 1, maximum: 60 },
+          { weight: 0.4, minimum: 61, maximum: 240 },
+          { weight: 0.2, minimum: 241, maximum: 600 },
+        ],
+        random,
+      );
+    case 'demo_done':
+      return chooseWeightedRange(
+        [
+          { weight: 0.25, minimum: 1, maximum: 60 },
+          { weight: 0.45, minimum: 61, maximum: 240 },
+          { weight: 0.3, minimum: 241, maximum: 700 },
+        ],
+        random,
+      );
+    case 'proposal_sent':
+      return chooseWeightedRange(
+        [
+          { weight: 0.2, minimum: 1, maximum: 90 },
+          { weight: 0.45, minimum: 91, maximum: 300 },
+          { weight: 0.35, minimum: 301, maximum: 900 },
+        ],
+        random,
+      );
+    case 'negotiation':
+      return chooseWeightedRange(
+        [
+          { weight: 0.15, minimum: 1, maximum: 90 },
+          { weight: 0.45, minimum: 91, maximum: 365 },
+          { weight: 0.4, minimum: 366, maximum: 1200 },
+        ],
+        random,
+      );
+    case 'won':
+      return chooseWeightedRange(
+        [
+          { weight: 0.4, minimum: 1, maximum: 120 },
+          { weight: 0.4, minimum: 121, maximum: 540 },
+          { weight: 0.2, minimum: 541, maximum: 1200 },
+        ],
+        random,
+      );
+    case 'lost':
+      return chooseWeightedRange(
+        [
+          { weight: 0.25, minimum: 1, maximum: 120 },
+          { weight: 0.45, minimum: 121, maximum: 540 },
+          { weight: 0.3, minimum: 541, maximum: 1500 },
+        ],
+        random,
+      );
+  }
+}
+
+function generateDealValue(
+  type: OpportunityType,
+  random: () => number,
+): number {
+  const band = random();
+  let baseValue: number;
+  if (band < 0.58) {
+    baseValue = randomInteger(4_000, 45_000, random);
+  } else if (band < 0.89) {
+    baseValue = randomInteger(35_000, 180_000, random);
+  } else if (band < 0.985) {
+    baseValue = randomInteger(150_000, 750_000, random);
+  } else {
+    baseValue = randomInteger(750_000, 2_000_000, random);
+  }
+  return Math.round(baseValue * type.valueScale);
 }
 
 function createDeal(
   index: number,
   stage: DealStage,
+  owner: Owner,
+  followUpKind: FollowUpKind,
   referenceTimestamp: number,
   random: () => number,
 ): Deal {
-  const owner = OWNERS[index % OWNERS.length];
-  const updateAgeDays = random() < 0.12 ? 0 : 1 + Math.floor(random() * 540);
+  const updateAgeDays = chooseUpdateAgeDays(stage, random);
   const updatedAt = randomTimestampOnLocalDay(
     referenceTimestamp,
     -updateAgeDays,
     random,
   );
-  const createdAgeDays =
-    updateAgeDays + Math.floor(random() * (801 - updateAgeDays));
-  const createdAt = randomTimestampOnLocalDay(
-    referenceTimestamp,
-    -createdAgeDays,
-    random,
+  const creationLagDays = creationLagDaysForStage(stage, random);
+  const createdAt = Math.min(
+    randomTimestampOnLocalDay(updatedAt, -creationLagDays, random),
+    updatedAt,
   );
-  const isEnterprise = random() < 0.045;
-  const value = isEnterprise
-    ? 180_000 + Math.floor(random() * 820_001)
-    : 2_500 + Math.floor(random() * 147_501);
+  const type =
+    OPPORTUNITY_TYPES[Math.floor(random() * OPPORTUNITY_TYPES.length)];
   const companyPrefix =
     COMPANY_PREFIXES[Math.floor(random() * COMPANY_PREFIXES.length)];
   const companySuffix =
     COMPANY_SUFFIXES[Math.floor(random() * COMPANY_SUFFIXES.length)];
-  const opportunityName =
-    OPPORTUNITY_NAMES[Math.floor(random() * OPPORTUNITY_NAMES.length)];
   const updatedBy = OWNERS[Math.floor(random() * OWNERS.length)];
 
   return {
     id: `OP-${String(index + 1).padStart(6, '0')}`,
-    name: opportunityName,
+    name: type.name,
     company: `${companyPrefix} ${companySuffix}`,
     ownerId: owner.id,
-    value,
+    value: generateDealValue(type, random),
     stage,
-    createdAt: Math.min(createdAt, updatedAt),
+    createdAt,
     updatedAt,
-    nextFollowUpAt: chooseFollowUp(stage, index, referenceTimestamp, random),
+    nextFollowUpAt: DEAL_STAGE_BY_ID.get(stage)?.isOpen
+      ? chooseFollowUpDate(followUpKind, referenceTimestamp, random)
+      : null,
     updatedBy: updatedBy.id,
     version: 1,
   };
@@ -256,12 +535,44 @@ export function generateDeals({
 
   const random = createRandom(seed);
   const stageCounts = allocateStageCounts(size);
+  const ownerWeights = createOwnerWeights(random);
+  const { assignments, openDealCounts } = createStageOwnerAssignments(
+    stageCounts,
+    ownerWeights,
+    random,
+  );
+  const ownerFollowUpPlans = createOwnerFollowUpPlans(openDealCounts, random);
+  const ownerFollowUpIndices = Array.from({ length: OWNERS.length }, () => 0);
   const deals: Deal[] = [];
   let index = 0;
 
   for (const { id: stage } of DEAL_STAGES) {
+    const ownerAssignments = assignments.get(stage) ?? [];
     for (let stageIndex = 0; stageIndex < stageCounts[stage]; stageIndex += 1) {
-      deals.push(createDeal(index, stage, referenceTimestamp, random));
+      const ownerIndex = ownerAssignments[stageIndex];
+      const owner = OWNERS[ownerIndex];
+      if (!owner) {
+        throw new Error(`Missing owner assignment for ${stage} deal.`);
+      }
+
+      let followUpKind: FollowUpKind = 'none';
+      if (DEAL_STAGE_BY_ID.get(stage)?.isOpen) {
+        const ownerFollowUpIndex = ownerFollowUpIndices[ownerIndex];
+        followUpKind =
+          ownerFollowUpPlans[ownerIndex]?.[ownerFollowUpIndex] ?? 'none';
+        ownerFollowUpIndices[ownerIndex] += 1;
+      }
+
+      deals.push(
+        createDeal(
+          index,
+          stage,
+          owner,
+          followUpKind,
+          referenceTimestamp,
+          random,
+        ),
+      );
       index += 1;
     }
   }

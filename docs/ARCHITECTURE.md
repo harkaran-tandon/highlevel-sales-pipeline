@@ -37,6 +37,12 @@ Do not introduce a real backend or real WebSocket infrastructure. Keep committed
 - Keep background synchronization independent of rendered row ordering and preserve current focus, selection, and scroll position.
 - Use efficient bounded bulk batches; do not create tens of thousands of simultaneous requests or timers. Throttle progress notifications to avoid excessive rendering.
 
+### Phase 11.2 synthetic generator profile
+
+The generator keeps the 50,000-record default and exact seven-stage totals, but now uses seeded weighted cohorts rather than index-derived follow-ups and mostly uniform update ages. Owner weights vary, follow-up plans are allocated per owner, overdue dates favor the recent past, update-age rates vary by stage, creation lags reflect pipeline stage, and deal values span four weighted bands. This data is illustrative and is not calibrated to empirical CRM data.
+
+For the default seed and reference timestamp, the generator produced 2,150–2,806 deals per owner; Maya Chen had 57 overdue, 30 due-today, and 87 attention deals. The open pipeline had 10,676 stagnant records and $4,801,139,486 in value; 3,351 deals were updated today. These are measured fixture outputs, not hardcoded UI metrics. Generation took about 52.4 ms in a local Vite SSR measurement, comparable to the prior approximately 52.35 ms measurement; this is not a production performance guarantee.
+
 ## Mutations and concurrency
 
 - Give each deal a version and validate expected versions atomically when fake-server changes commit.

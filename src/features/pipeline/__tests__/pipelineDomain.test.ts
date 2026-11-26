@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CURRENT_USER_ID,
+  DEAL_STAGE_BY_ID,
   DEAL_STAGES,
   DEFAULT_DATASET_SIZE,
   DEFAULT_REFERENCE_TIMESTAMP,
@@ -13,9 +14,9 @@ import {
   getLocalCalendarDayDifference,
   getLocalDayStart,
   isDueToday,
+  isOpenDeal,
   isMyNeedsAttention,
   isNeedsAttention,
-  isOpenDeal,
   isOverdue,
   isStagnant,
   isUpdatedToday,
@@ -97,6 +98,142 @@ describe('deterministic deal generation', () => {
             Number.isFinite(deal.nextFollowUpAt)),
       ),
     ).toBe(true);
+  });
+
+  it('creates varied owner workloads and realistic attention cohorts', () => {
+    const metrics = calculatePipelineMetrics(
+      defaultDeals,
+      DEFAULT_REFERENCE_TIMESTAMP,
+    );
+    const currentUserDeals = defaultDeals.filter(
+      (deal) => deal.ownerId === CURRENT_USER_ID,
+    );
+    const dueTodayCount = currentUserDeals.filter((deal) =>
+      isDueToday(deal, DEFAULT_REFERENCE_TIMESTAMP),
+    ).length;
+    const ownerVolumes = OWNERS.map(
+      (owner) =>
+        defaultDeals.filter((deal) => deal.ownerId === owner.id).length,
+    );
+    const openDeals = defaultDeals.filter(isOpenDeal);
+    const missingFollowUpRate =
+      openDeals.filter((deal) => deal.nextFollowUpAt === null).length /
+      openDeals.length;
+    const overdueAges = openDeals.flatMap((deal) => {
+      if (
+        !isOverdue(deal, DEFAULT_REFERENCE_TIMESTAMP) ||
+        deal.nextFollowUpAt === null
+      ) {
+        return [];
+      }
+      return [
+        Math.abs(
+          getLocalCalendarDayDifference(
+            deal.nextFollowUpAt,
+            DEFAULT_REFERENCE_TIMESTAMP,
+          ),
+        ),
+      ];
+    });
+    const overdueBuckets = [
+      overdueAges.filter((days) => days <= 7).length,
+      overdueAges.filter((days) => days >= 8 && days <= 21).length,
+      overdueAges.filter((days) => days >= 22 && days <= 60).length,
+      overdueAges.filter((days) => days >= 61).length,
+    ];
+    const upcomingDays = new Set(
+      openDeals.flatMap((deal) => {
+        const followUpAt = deal.nextFollowUpAt;
+        return followUpAt !== null && followUpAt > DEFAULT_REFERENCE_TIMESTAMP
+          ? [
+              getLocalCalendarDayDifference(
+                followUpAt,
+                DEFAULT_REFERENCE_TIMESTAMP,
+              ),
+            ]
+          : [];
+      }),
+    );
+
+    expect(metrics.currentUserOverdueCount).toBeGreaterThanOrEqual(35);
+    expect(metrics.currentUserOverdueCount).toBeLessThanOrEqual(65);
+    expect(dueTodayCount).toBeGreaterThanOrEqual(15);
+    expect(dueTodayCount).toBeLessThanOrEqual(35);
+    expect(metrics.currentUserNeedsAttentionCount).toBeGreaterThanOrEqual(50);
+    expect(metrics.currentUserNeedsAttentionCount).toBeLessThanOrEqual(100);
+    expect(metrics.stagnantOpenDealCount).toBeGreaterThanOrEqual(8_000);
+    expect(metrics.stagnantOpenDealCount).toBeLessThanOrEqual(12_000);
+    expect(Math.min(...ownerVolumes)).toBeLessThan(2_300);
+    expect(Math.max(...ownerVolumes)).toBeGreaterThan(2_700);
+    expect(
+      Math.max(...ownerVolumes) - Math.min(...ownerVolumes),
+    ).toBeGreaterThan(500);
+    expect(missingFollowUpRate).toBeGreaterThanOrEqual(0.19);
+    expect(missingFollowUpRate).toBeLessThanOrEqual(0.21);
+    expect(overdueBuckets.every((count) => count > 0)).toBe(true);
+    expect(overdueBuckets[0]).toBeGreaterThan(overdueBuckets[1]);
+    expect(upcomingDays.size).toBeGreaterThanOrEqual(300);
+    expect(metrics.totalOpenPipelineValue).toBe(
+      openDeals.reduce((total, deal) => total + deal.value, 0),
+    );
+  });
+
+  it('uses stage-dependent update, creation, and value cohorts', () => {
+    const openStages = DEAL_STAGES.filter(
+      ({ id }) => DEAL_STAGE_BY_ID.get(id)?.isOpen,
+    );
+    const stagnantRates: number[] = [];
+    const updatedTodayRates: number[] = [];
+    const creationAges: number[] = [];
+
+    for (const { id } of openStages) {
+      const stageDeals = defaultDeals.filter((deal) => deal.stage === id);
+      stagnantRates.push(
+        stageDeals.filter((deal) =>
+          isStagnant(deal, DEFAULT_REFERENCE_TIMESTAMP),
+        ).length / stageDeals.length,
+      );
+      updatedTodayRates.push(
+        stageDeals.filter((deal) =>
+          isUpdatedToday(deal, DEFAULT_REFERENCE_TIMESTAMP),
+        ).length / stageDeals.length,
+      );
+      creationAges.push(
+        stageDeals.reduce(
+          (total, deal) =>
+            total +
+            (DEFAULT_REFERENCE_TIMESTAMP - deal.createdAt) /
+              (24 * 60 * 60 * 1000),
+          0,
+        ) / stageDeals.length,
+      );
+    }
+
+    for (let index = 1; index < openStages.length; index += 1) {
+      expect(stagnantRates[index - 1]).toBeGreaterThan(stagnantRates[index]);
+      expect(creationAges[index - 1]).toBeLessThan(creationAges[index]);
+    }
+    expect(updatedTodayRates[0]).toBeLessThan(updatedTodayRates.at(-1) ?? 0);
+
+    const valueBands = [
+      defaultDeals.filter((deal) => deal.value < 50_000).length,
+      defaultDeals.filter(
+        (deal) => deal.value >= 50_000 && deal.value < 200_000,
+      ).length,
+      defaultDeals.filter(
+        (deal) => deal.value >= 200_000 && deal.value < 750_000,
+      ).length,
+      defaultDeals.filter((deal) => deal.value >= 750_000).length,
+    ].map((count) => count / defaultDeals.length);
+
+    expect(valueBands[0]).toBeGreaterThanOrEqual(0.55);
+    expect(valueBands[0]).toBeLessThanOrEqual(0.65);
+    expect(valueBands[1]).toBeGreaterThanOrEqual(0.25);
+    expect(valueBands[1]).toBeLessThanOrEqual(0.35);
+    expect(valueBands[2]).toBeGreaterThanOrEqual(0.07);
+    expect(valueBands[2]).toBeLessThanOrEqual(0.105);
+    expect(valueBands[3]).toBeGreaterThanOrEqual(0.015);
+    expect(valueBands[3]).toBeLessThanOrEqual(0.025);
   });
 
   it('is deterministic for identical seed, size, and reference timestamp inputs', () => {
