@@ -2,7 +2,7 @@
 
 ## Current foundation
 
-The project is initialized with React, strict TypeScript, Vite, Tailwind CSS 4, Lucide React, ESLint, Prettier, and npm. The current app is a placeholder; the capabilities below are plans, not implemented behavior.
+The project is initialized with React, strict TypeScript, Vite, Tailwind CSS 4, Lucide React, ESLint, Prettier, and npm. Phase 3 adds the design system and a presentation-only workspace backed by local illustrative fixtures. The 50,000-record data set, fake API, persistence, real save states, bulk mutations, and collaboration remain unimplemented; the capabilities below are plans unless explicitly described as presentation-only.
 
 ## Planned boundaries
 
@@ -40,7 +40,11 @@ Do not introduce a real backend or real WebSocket infrastructure. Keep committed
 
 Plan a discoverable panel with adjustable minimum/maximum latency, failure probability, automatic teammate-update toggle and frequency, offline simulation, deterministic failure/conflict triggers where practical, and reset-to-default controls.
 
-Defaults: 300–1500 ms save latency, 10% save failure probability, and teammate simulation enabled. Changes to simulator controls should be explicit and observable.
+Defaults: 300–1500 ms save latency, 10% save failure probability, and teammate simulation enabled at a 5-second interval. The interval is configurable. The 5-second interval is an approved product decision, not an assignment requirement. Changes to simulator controls should be explicit and observable.
+
+The simulated current user should be selected from the 20 generated owners. The default landing view is that user's open deals with due or overdue follow-ups. Updated Today uses the browser's local timezone. An open stagnant deal is one not updated for 30 days; Won and Lost deals are excluded from both stagnant and attention views. These are approved product decisions, not assignment requirements.
+
+The workspace uses USD as an intentional product assumption; do not add currency switching or conversion. Needs Attention uses a deterministic priority order (overdue, earliest follow-up, highest value, stable ID); other views default to Recently Updated, retaining explicit user sort choices per view. The current-user scope in Needs Attention is not combined with an owner filter. Relative follow-up labels use local calendar dates and expose the exact date accessibly.
 
 ## State and libraries
 

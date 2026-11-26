@@ -44,6 +44,22 @@ The product should address these customer pains:
 
 The primary experience is a **table-first workspace** with a compact pipeline-stage overview. Do not build a separate Kanban view. A table better supports information density, large datasets, filtering, sorting, bulk selection, keyboard access, and deal comparison.
 
+### Approved product decisions
+
+The following are product decisions for this project, not externally mandated assignment requirements:
+
+- A deal is **stagnant** when it is open and has not been updated for 30 days. Won and Lost deals are excluded from stagnant views.
+- **Updated Today** uses the browser's local timezone.
+- Automatic teammate simulation defaults to an interval of 5 seconds; the interval will be configurable in the planned simulator.
+- The simulated current user is one of the 20 pipeline owners.
+- The default landing view is the simulated current user's open deals with due or overdue follow-ups.
+- Won and Lost deals are excluded from attention views.
+- Currency is USD throughout the workspace; no currency conversion or switching is planned.
+- Needs Attention defaults to Attention Priority: overdue first, then earlier follow-up dates, higher deal values, and stable deal IDs. Other views default to Recently Updated unless the user has chosen a sort for that view.
+- Needs Attention's owner scope is the simulated current user. The owner filter is unavailable in this view; users can switch to All Deals to filter another owner.
+- Follow-up labels are relative to browser-local calendar days. Due dates retain their exact date in a tooltip or accessible name; closed deals do not display follow-up urgency.
+- Clearing filters removes user-applied filters without changing the selected view.
+
 ### Daily prioritization
 
 Plan views for **Needs Attention**, **Updated Today**, **My Deals**, and **All Deals**. Provide search and relevant stage, owner, and date filters. Make prioritization rules transparent. Needs Attention should include open deals with due or overdue follow-ups and exclude Won and Lost deals.

@@ -1,11 +1,16 @@
 # Acceptance criteria
 
-All items are unchecked because product behavior is not yet implemented. Check an item only after the behavior exists and has been validated.
+Items remain unchecked until the complete behavior is implemented and validated. Presentation-only samples do not satisfy planned production workflows.
 
 ## Product workflows
 
 - [ ] Provide daily deal tracking for Needs Attention, Updated Today, My Deals, and All Deals.
 - [ ] Make prioritization rules clear; include open deals with due or overdue follow-ups in Needs Attention and exclude Won and Lost.
+- [ ] Apply the approved product decisions: Needs Attention initially shows the current user's due/overdue open deals; stagnant means open and not updated for 30 days; Won and Lost are excluded from attention and stagnant views; Updated Today uses browser-local time.
+- [ ] Default Needs Attention to deterministic priority ordering: overdue first, earlier follow-up first, higher value next, then stable deal ID; other views default to Recently Updated unless the user chose a sort for that view.
+- [ ] Use browser-local calendar dates for relative follow-up labels, include the exact date accessibly, and do not imply closed deals need follow-up.
+- [ ] Use USD consistently as an intentional product assumption without currency conversion or switching.
+- [ ] Keep Needs Attention scoped to the current user without an incompatible owner filter; clearing filters preserves the selected view.
 - [ ] Provide useful search, filters, and sorting, including stage, owner, and relevant dates.
 - [ ] Show a compact stage overview alongside the primary table; do not add a separate Kanban view.
 - [ ] Make individual and bulk workflows understandable and efficient.
@@ -46,7 +51,7 @@ All items are unchecked because product behavior is not yet implemented. Check a
 - [ ] Show both the latest committed value and the user's intended value for a conflict.
 - [ ] Let users explicitly keep the latest value or reapply their intention.
 - [ ] Provide adjustable latency, failure probability, teammate-update toggle/frequency, offline simulation, practical deterministic triggers, and reset controls.
-- [ ] Default to 300–1500 ms latency, 10% save failure probability, and enabled teammate simulation.
+- [ ] Default to 300–1500 ms latency, 10% save failure probability, and enabled teammate simulation at a configurable 5-second interval; the simulated current user is one of the 20 owners.
 
 ## Accessibility
 
