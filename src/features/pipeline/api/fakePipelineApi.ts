@@ -1,0 +1,487 @@
+import { CURRENT_USER_ID, DEAL_STAGE_BY_ID, DEAL_STAGES } from '../constants';
+import { OWNERS } from '../data/owners';
+import type { Deal, Owner } from '../types';
+import {
+  DEFAULT_NETWORK_SETTINGS,
+  validateNetworkSettings,
+} from './simulationSettings';
+import type {
+  DealChangedEvent,
+  InvalidRequestReason,
+  NetworkFailureReason,
+  NetworkSimulationSettings,
+  SimulatorControlsSnapshot,
+  StageUpdateRequest,
+  StageUpdateResult,
+  TeammateUpdate,
+} from './apiTypes';
+
+type RandomSource = () => number;
+type Clock = () => number;
+type Sleep = (milliseconds: number) => Promise<void>;
+type DealListener = (event: DealChangedEvent) => void;
+type ControlsListener = (controls: SimulatorControlsSnapshot) => void;
+
+interface ApiOptions {
+  random?: RandomSource;
+  now?: Clock;
+  sleep?: Sleep;
+  maxRememberedOperations?: number;
+  onListenerError?: (error: unknown) => void;
+}
+
+interface OperationRecord {
+  fingerprint: string;
+  pending?: Promise<StageUpdateResult>;
+  successfulResult?: Extract<StageUpdateResult, { type: 'success' }>;
+}
+
+const DEFAULT_MAX_REMEMBERED_OPERATIONS = 2000;
+
+function defaultSleep(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+function cloneDeal(deal: Deal): Deal {
+  return { ...deal };
+}
+
+function payloadFingerprint(request: StageUpdateRequest): string {
+  return JSON.stringify([
+    request.dealId,
+    request.targetStage,
+    request.expectedVersion,
+    request.actorId,
+  ]);
+}
+
+export class FakePipelineApi {
+  private readonly records = new Map<string, Deal>();
+  private readonly dealIds: string[];
+  private readonly ownersById: Map<string, Owner>;
+  private readonly teammateOwners: Owner[];
+  private readonly random: RandomSource;
+  private readonly now: Clock;
+  private readonly sleep: Sleep;
+  private readonly maxRememberedOperations: number;
+  private readonly onListenerError: (error: unknown) => void;
+  private readonly listeners = new Set<DealListener>();
+  private readonly controlsListeners = new Set<ControlsListener>();
+  private readonly operations = new Map<string, OperationRecord>();
+  private networkSettings: NetworkSimulationSettings = {
+    ...DEFAULT_NETWORK_SETTINGS,
+  };
+  private failNextSaveArmed = false;
+  private conflictNextSaveArmed = false;
+  private offlineEpoch = 0;
+
+  constructor(
+    initialDeals: readonly Deal[],
+    owners: readonly Owner[] = OWNERS,
+    options: ApiOptions = {},
+  ) {
+    this.ownersById = new Map(owners.map((owner) => [owner.id, { ...owner }]));
+    this.teammateOwners = owners
+      .filter((owner) => owner.id !== CURRENT_USER_ID)
+      .map((owner) => ({ ...owner }));
+    this.random = options.random ?? Math.random;
+    this.now = options.now ?? Date.now;
+    this.sleep = options.sleep ?? defaultSleep;
+    this.maxRememberedOperations =
+      options.maxRememberedOperations ?? DEFAULT_MAX_REMEMBERED_OPERATIONS;
+    this.onListenerError =
+      options.onListenerError ??
+      ((error) => {
+        console.error('Fake pipeline API listener failed.', error);
+      });
+
+    if (
+      !Number.isInteger(this.maxRememberedOperations) ||
+      this.maxRememberedOperations < 1
+    ) {
+      throw new RangeError('Operation history capacity must be positive.');
+    }
+    if (this.teammateOwners.length === 0) {
+      throw new RangeError('At least one teammate owner is required.');
+    }
+
+    this.dealIds = [];
+    for (const deal of initialDeals) {
+      if (this.records.has(deal.id)) {
+        throw new RangeError(`Duplicate deal ID: ${deal.id}`);
+      }
+      this.records.set(deal.id, cloneDeal(deal));
+      this.dealIds.push(deal.id);
+    }
+  }
+
+  getDeals(): Deal[] {
+    return [...this.records.values()].map(cloneDeal);
+  }
+
+  getDeal(dealId: string): Deal | undefined {
+    const deal = this.records.get(dealId);
+    return deal ? cloneDeal(deal) : undefined;
+  }
+
+  subscribe(listener: DealListener): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  getSimulatorControls(): SimulatorControlsSnapshot {
+    return {
+      network: { ...this.networkSettings },
+      failNextSaveArmed: this.failNextSaveArmed,
+      conflictNextSaveArmed: this.conflictNextSaveArmed,
+    };
+  }
+
+  subscribeSimulatorControls(listener: ControlsListener): () => void {
+    this.controlsListeners.add(listener);
+    return () => this.controlsListeners.delete(listener);
+  }
+
+  setNetworkSettings(settings: NetworkSimulationSettings): void {
+    const validated = validateNetworkSettings(settings);
+    if (!this.networkSettings.offline && validated.offline) {
+      this.offlineEpoch += 1;
+    }
+    this.networkSettings = validated;
+    this.emitControlsChanged();
+  }
+
+  armFailNextSave(): void {
+    this.failNextSaveArmed = true;
+    this.emitControlsChanged();
+  }
+
+  armConflictNextSave(): void {
+    this.conflictNextSaveArmed = true;
+    this.emitControlsChanged();
+  }
+
+  resetSimulationControls(): void {
+    this.networkSettings = { ...DEFAULT_NETWORK_SETTINGS };
+    this.failNextSaveArmed = false;
+    this.conflictNextSaveArmed = false;
+    this.emitControlsChanged();
+  }
+
+  updateDealStage(request: StageUpdateRequest): Promise<StageUpdateResult> {
+    const requestSnapshot = { ...request };
+    const invalidReason = this.validateRequest(requestSnapshot);
+    if (invalidReason) {
+      return Promise.resolve(
+        this.invalidResult(requestSnapshot, invalidReason),
+      );
+    }
+
+    const fingerprint = payloadFingerprint(requestSnapshot);
+    const remembered = this.operations.get(requestSnapshot.operationId);
+    if (remembered) {
+      this.touchOperation(requestSnapshot.operationId, remembered);
+      if (remembered.fingerprint !== fingerprint) {
+        return Promise.resolve(
+          this.invalidResult(requestSnapshot, 'operation_id_reused'),
+        );
+      }
+      if (remembered.successfulResult) {
+        return Promise.resolve(this.cloneSuccess(remembered.successfulResult));
+      }
+      if (remembered.pending) return remembered.pending;
+    }
+
+    const operation: OperationRecord = remembered ?? { fingerprint };
+    this.operations.set(requestSnapshot.operationId, operation);
+
+    if (this.networkSettings.offline) {
+      this.pruneOperations();
+      return Promise.resolve(this.networkFailure(requestSnapshot, 'offline'));
+    }
+
+    const settingsAtStart = { ...this.networkSettings };
+    const offlineEpochAtStart = this.offlineEpoch;
+    let deterministicFailure = false;
+    let deterministicConflict = false;
+    if (this.failNextSaveArmed) {
+      deterministicFailure = true;
+      this.failNextSaveArmed = false;
+    } else if (this.conflictNextSaveArmed) {
+      deterministicConflict = true;
+      this.conflictNextSaveArmed = false;
+    }
+    this.emitControlsChanged();
+
+    const pending = this.performStageUpdate(
+      requestSnapshot,
+      settingsAtStart,
+      offlineEpochAtStart,
+      deterministicFailure,
+      deterministicConflict,
+    ).then((result) => {
+      if (result.type === 'success') {
+        operation.successfulResult = this.cloneSuccess(result);
+      }
+      return result;
+    });
+    operation.pending = pending;
+    this.pruneOperations();
+    const clearPending = () => {
+      delete operation.pending;
+      this.pruneOperations();
+    };
+    void pending.then(clearPending, clearPending);
+    return pending;
+  }
+
+  simulateTeammateUpdate(dealId?: string): TeammateUpdate {
+    if (this.dealIds.length === 0) {
+      throw new RangeError('Cannot simulate a teammate update without deals.');
+    }
+    const selectedId =
+      dealId ?? this.dealIds[this.randomIndex(this.dealIds.length)];
+    const current = this.records.get(selectedId);
+    if (!current) throw new RangeError(`Unknown deal ID: ${selectedId}`);
+
+    const otherStages = DEAL_STAGES.filter(({ id }) => id !== current.stage);
+    const targetStage = otherStages[this.randomIndex(otherStages.length)].id;
+    const actor =
+      this.teammateOwners[this.randomIndex(this.teammateOwners.length)];
+    const committed = this.commitStageChange(
+      current,
+      targetStage,
+      actor.id,
+      'teammate',
+      null,
+    );
+
+    return {
+      deal: cloneDeal(committed.deal),
+      event: this.cloneEvent(committed.event),
+    };
+  }
+
+  private async performStageUpdate(
+    request: StageUpdateRequest,
+    settingsAtStart: NetworkSimulationSettings,
+    offlineEpochAtStart: number,
+    deterministicFailure: boolean,
+    deterministicConflict: boolean,
+  ): Promise<StageUpdateResult> {
+    const latencyRange =
+      settingsAtStart.maximumLatencyMs - settingsAtStart.minimumLatencyMs;
+    const latency =
+      settingsAtStart.minimumLatencyMs +
+      Math.floor(this.sampleRandom() * (latencyRange + 1));
+    await this.sleep(latency);
+
+    if (
+      this.networkSettings.offline ||
+      this.offlineEpoch !== offlineEpochAtStart
+    ) {
+      return this.networkFailure(request, 'offline_during_request');
+    }
+    if (deterministicFailure) {
+      return this.networkFailure(request, 'simulated_failure');
+    }
+
+    if (
+      !deterministicConflict &&
+      this.sampleRandom() < settingsAtStart.failureProbability
+    ) {
+      return this.networkFailure(request, 'random_failure');
+    }
+
+    if (deterministicConflict) this.simulateTeammateUpdate(request.dealId);
+
+    const latest = this.records.get(request.dealId);
+    if (!latest) return this.invalidResult(request, 'unknown_deal');
+    if (latest.version !== request.expectedVersion) {
+      return {
+        type: 'conflict',
+        operationId: request.operationId,
+        dealId: request.dealId,
+        latestDeal: cloneDeal(latest),
+        expectedVersion: request.expectedVersion,
+        actualVersion: latest.version,
+      };
+    }
+
+    if (latest.stage === request.targetStage) {
+      return {
+        type: 'success',
+        operationId: request.operationId,
+        deal: cloneDeal(latest),
+        changed: false,
+      };
+    }
+
+    const committed = this.commitStageChange(
+      latest,
+      request.targetStage,
+      request.actorId,
+      'local-user',
+      request.operationId,
+    );
+    return {
+      type: 'success',
+      operationId: request.operationId,
+      deal: cloneDeal(committed.deal),
+      changed: true,
+    };
+  }
+
+  private commitStageChange(
+    current: Deal,
+    targetStage: Deal['stage'],
+    actorId: string,
+    source: DealChangedEvent['source'],
+    operationId: string | null,
+  ): { deal: Deal; event: DealChangedEvent } {
+    const updatedDeal: Deal = {
+      ...current,
+      stage: targetStage,
+      updatedAt: this.now(),
+      updatedBy: actorId,
+      version: current.version + 1,
+    };
+    this.records.set(current.id, updatedDeal);
+    const event: DealChangedEvent = {
+      type: 'deal_changed',
+      dealId: updatedDeal.id,
+      deal: cloneDeal(updatedDeal),
+      actorId,
+      operationId,
+      source,
+      previousVersion: current.version,
+      version: updatedDeal.version,
+    };
+    this.emit(event);
+    return { deal: updatedDeal, event };
+  }
+
+  private validateRequest(
+    request: StageUpdateRequest,
+  ): InvalidRequestReason | undefined {
+    if (
+      typeof request.operationId !== 'string' ||
+      request.operationId.trim() === ''
+    ) {
+      return 'missing_operation_id';
+    }
+    if (!this.records.has(request.dealId)) return 'unknown_deal';
+    if (
+      typeof request.targetStage !== 'string' ||
+      !DEAL_STAGE_BY_ID.has(request.targetStage)
+    ) {
+      return 'invalid_stage';
+    }
+    if (!this.ownersById.has(request.actorId)) return 'invalid_actor';
+    if (
+      !Number.isSafeInteger(request.expectedVersion) ||
+      request.expectedVersion < 1
+    ) {
+      return 'invalid_expected_version';
+    }
+  }
+
+  private invalidResult(
+    request: StageUpdateRequest,
+    reason: InvalidRequestReason,
+  ): StageUpdateResult {
+    return {
+      type: 'invalid_request',
+      operationId:
+        typeof request.operationId === 'string' ? request.operationId : '',
+      dealId: typeof request.dealId === 'string' ? request.dealId : '',
+      reason,
+    };
+  }
+
+  private networkFailure(
+    request: StageUpdateRequest,
+    reason: NetworkFailureReason,
+  ): StageUpdateResult {
+    return {
+      type: 'network_failure',
+      operationId: request.operationId,
+      dealId: request.dealId,
+      reason,
+      retryable: true,
+    };
+  }
+
+  private randomIndex(length: number): number {
+    return Math.floor(this.sampleRandom() * length);
+  }
+
+  private sampleRandom(): number {
+    const value = this.random();
+    if (!Number.isFinite(value) || value < 0 || value >= 1) {
+      throw new RangeError('Random source must return a value in [0, 1).');
+    }
+    return value;
+  }
+
+  private emit(event: DealChangedEvent): void {
+    if (this.networkSettings.offline) return;
+    for (const listener of this.listeners) {
+      try {
+        listener(this.cloneEvent(event));
+      } catch (error) {
+        this.reportListenerError(error);
+      }
+    }
+  }
+
+  private emitControlsChanged(): void {
+    const snapshot = this.getSimulatorControls();
+    for (const listener of this.controlsListeners) {
+      try {
+        listener({
+          ...snapshot,
+          network: { ...snapshot.network },
+        });
+      } catch (error) {
+        this.reportListenerError(error);
+      }
+    }
+  }
+
+  private reportListenerError(error: unknown): void {
+    try {
+      this.onListenerError(error);
+    } catch (reportingError) {
+      console.error(
+        'Fake pipeline API listener-error handler failed.',
+        reportingError,
+      );
+    }
+  }
+
+  private cloneEvent(event: DealChangedEvent): DealChangedEvent {
+    return { ...event, deal: cloneDeal(event.deal) };
+  }
+
+  private cloneSuccess(
+    result: Extract<StageUpdateResult, { type: 'success' }>,
+  ): Extract<StageUpdateResult, { type: 'success' }> {
+    return { ...result, deal: cloneDeal(result.deal) };
+  }
+
+  private touchOperation(id: string, operation: OperationRecord): void {
+    this.operations.delete(id);
+    this.operations.set(id, operation);
+  }
+
+  private pruneOperations(): void {
+    while (this.operations.size > this.maxRememberedOperations) {
+      const oldestSettled = [...this.operations].find(
+        ([, operation]) => !operation.pending,
+      );
+      if (!oldestSettled) return;
+      this.operations.delete(oldestSettled[0]);
+    }
+  }
+}

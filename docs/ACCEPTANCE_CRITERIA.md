@@ -27,6 +27,23 @@ Items remain unchecked until the complete behavior is implemented and validated.
 - [x] Cap rendered table rows at 100 and disclose the matching count and pending virtualization.
 - [ ] Implement virtualization for large result sets.
 
+## Phase 5 fake API and simulator
+
+- [x] Initialize independent authoritative server records from the existing dataset using copied records in a deal-ID Map.
+- [x] Return safe record copies and support efficient keyed record lookup.
+- [x] Define typed asynchronous mutation success, network failure, conflict, and invalid-request outcomes.
+- [x] Validate deal, stage, actor, expected version, and operation ID before simulation.
+- [x] Simulate configurable latency, random pre-commit failures, offline requests, and offline transitions during in-flight requests.
+- [x] Check the latest authoritative version after latency and commit synchronously; stale concurrent writes cannot both succeed.
+- [x] Define no-op stage updates, including stale-version conflict behavior.
+- [x] Implement bounded successful-operation idempotency, concurrent duplicate sharing, payload mismatch rejection, and same-payload retry after pre-commit failure.
+- [x] Emit safe typed change events after commits only; isolate listeners and support unsubscribe.
+- [x] Implement teammate server updates with valid teammate actors, version increments, event delivery, configurable automatic interval, manual trigger, and timer cleanup.
+- [x] Provide adjustable network, teammate, deterministic failure/conflict, and reset controls in an accessible Simulator dialog.
+- [x] Explain that server changes are not reconciled to the displayed table and that refresh resets server state.
+- [ ] Reconcile server events into the workspace and reflect actual save states.
+- [ ] Add actual user-facing single/bulk mutation, Retry, Undo, and collaboration workflows.
+
 ## Performance
 
 - [ ] Load and operate on 50,000 deals, including stages with 10,000 deals.
@@ -37,7 +54,7 @@ Items remain unchecked until the complete behavior is implemented and validated.
 ## Single-deal mutations
 
 - [ ] Support inline stage updates with clear saving and saved feedback.
-- [ ] Simulate 300–1500 ms save latency and a default 10% failure probability.
+- [x] Simulate 300–1500 ms save latency and a default 10% failure probability.
 - [ ] Make failed saves visible and provide retry.
 - [ ] Allow users to revert pending, unsaved intentions.
 - [ ] Offer Undo for successful operations only when safe; perform Undo as a version-checked mutation.
@@ -62,8 +79,8 @@ Items remain unchecked until the complete behavior is implemented and validated.
 - [ ] Detect version conflicts and prevent silent overwrites.
 - [ ] Show both the latest committed value and the user's intended value for a conflict.
 - [ ] Let users explicitly keep the latest value or reapply their intention.
-- [ ] Provide adjustable latency, failure probability, teammate-update toggle/frequency, offline simulation, practical deterministic triggers, and reset controls.
-- [ ] Default to 300–1500 ms latency, 10% save failure probability, and enabled teammate simulation at a configurable 5-second interval; the simulated current user is one of the 20 owners.
+- [x] Provide adjustable latency, failure probability, teammate-update toggle/frequency, offline simulation, practical deterministic triggers, and reset controls.
+- [x] Default to 300–1500 ms latency, 10% save failure probability, and enabled teammate simulation at a configurable 5-second interval; the simulated current user is one of the 20 owners.
 
 ## Accessibility
 
@@ -77,7 +94,7 @@ Items remain unchecked until the complete behavior is implemented and validated.
 - [ ] Handle offline scenarios, network failures, and recovery without showing unsaved changes as saved.
 - [ ] Provide meaningful loading, empty, and error states.
 - [ ] Add automated tests for prioritization, filtering, mutation outcomes, retries, Undo, stale responses, concurrency, partial bulk results, and keyboard-critical workflows.
-- [ ] Clean up timers and subscriptions when their owners unmount or simulations stop.
+- [x] Clean up timers and subscriptions when their owners unmount or simulations stop.
 - [ ] Document material trade-offs, assumptions, and limitations honestly.
 
 ## Submission

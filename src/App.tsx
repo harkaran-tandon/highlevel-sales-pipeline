@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   CircleHelp,
@@ -10,10 +11,27 @@ import PipelineWorkspace from '@/features/pipeline/PipelineWorkspace';
 import { INITIAL_DEALS } from '@/features/pipeline/data/initialDeals';
 import { OWNERS } from '@/features/pipeline/data/owners';
 import { CURRENT_USER_ID } from '@/features/pipeline/constants';
+import SimulatorPanel from '@/features/pipeline/components/SimulatorPanel';
+import { pipelineSimulator } from '@/features/pipeline/api/pipelineSimulation';
 
 const currentUser = OWNERS.find((owner) => owner.id === CURRENT_USER_ID);
 
 export default function App() {
+  const [simulatorOpen, setSimulatorOpen] = useState(false);
+  const simulatorButtonRef = useRef<HTMLButtonElement>(null);
+
+  function closeSimulator() {
+    setSimulatorOpen(false);
+    requestAnimationFrame(() =>
+      simulatorButtonRef.current?.focus({ preventScroll: true }),
+    );
+  }
+
+  useEffect(() => {
+    pipelineSimulator.start();
+    return () => pipelineSimulator.stop();
+  }, []);
+
   return (
     <div className="app-shell">
       <header className="app-header">
@@ -29,21 +47,21 @@ export default function App() {
         <div className="header-actions">
           <span
             className="collaboration-status"
-            title="Teammate updates are not connected in this phase"
+            title="Server-side teammate simulation is not synchronized with the displayed table"
           >
             <Activity size={14} aria-hidden="true" />
             <span className="status-indicator" />
-            Collaboration preview
+            Simulation only
           </span>
           <button
             className="button button-secondary header-button"
+            ref={simulatorButtonRef}
             type="button"
-            disabled
-            title="Simulator controls are not available in this phase"
+            title="Configure the in-memory fake server; changes are not synchronized with the displayed table"
+            onClick={() => setSimulatorOpen(true)}
           >
             <SlidersHorizontal size={15} aria-hidden="true" />
             Simulator
-            <span className="unavailable-label">Soon</span>
           </button>
           <button
             className="icon-button help-button"
@@ -68,6 +86,8 @@ export default function App() {
           </div>
         </div>
       </header>
+
+      {simulatorOpen && <SimulatorPanel onClose={closeSimulator} />}
 
       <main className="main-content">
         <div className="page-heading">

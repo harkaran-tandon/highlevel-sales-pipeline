@@ -14,7 +14,7 @@ Each deal represents a potential sale and has a company, deal value, owner, and 
 6. Won
 7. Lost
 
-There is no real backend. The planned application will include an independent in-app fake API that simulates latency, failed saves, offline conditions, and teammate changes.
+There is no real backend. The application now includes an independent in-memory fake API that simulates latency, failed saves, offline conditions, and teammate changes. Its records are not yet reconciled into the displayed table; refreshing resets simulated server changes.
 
 ## Users and needs
 
@@ -61,6 +61,10 @@ The following are product decisions for this project, not externally mandated as
 - Clearing filters removes user-applied filters without changing the selected view.
 - The domain/data foundation uses stable stage IDs, owner IDs, epoch-millisecond timestamps, integer USD values, and versioned deals. A seeded generator creates 50,000 records by default and supports configurable size, seed, and reference time.
 - Until virtualization is implemented, the UI computes filters, sorting, counts, and metrics against the complete generated dataset but renders at most 100 matching rows with an explicit notice.
+- The fake API owns an independent copied Map of authoritative in-memory records, supports async version-checked stage changes, bounded idempotency, typed events, offline/failure simulation, and teammate updates. The Simulator panel configures this server simulation; it does not make the visible deal table or collaboration live.
+- Automatic teammate activity defaults to one server-side update every five seconds. Disabling the loop and closing the application clear its timer. Teammates can change server records while client offline mode is enabled.
+- Fail Next Save and Trigger Conflict are one-shot API controls. Invalid or initially offline requests do not consume them; Fail Next Save takes precedence if both are armed. Trigger Conflict commits a real teammate change to the same record during the simulated request delay.
+- Simulator defaults reset settings and armed controls only. They do not undo committed server changes. All simulated server changes are in memory and disappear on refresh; the baseline is regenerated at page initialization with the configured seed and current reference time.
 
 ### Daily prioritization
 
