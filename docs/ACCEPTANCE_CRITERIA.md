@@ -1,0 +1,70 @@
+# Acceptance criteria
+
+All items are unchecked because product behavior is not yet implemented. Check an item only after the behavior exists and has been validated.
+
+## Product workflows
+
+- [ ] Provide daily deal tracking for Needs Attention, Updated Today, My Deals, and All Deals.
+- [ ] Make prioritization rules clear; include open deals with due or overdue follow-ups in Needs Attention and exclude Won and Lost.
+- [ ] Provide useful search, filters, and sorting, including stage, owner, and relevant dates.
+- [ ] Show a compact stage overview alongside the primary table; do not add a separate Kanban view.
+- [ ] Make individual and bulk workflows understandable and efficient.
+
+## Performance
+
+- [ ] Load and operate on 50,000 deals, including stages with 10,000 deals.
+- [ ] Virtualize large result sets rather than rendering all rows.
+- [ ] Keep scrolling, search, filtering, sorting, and selection responsive.
+- [ ] Run bulk operations in bounded work without blocking interaction or creating an unbounded number of requests/timers.
+
+## Single-deal mutations
+
+- [ ] Support inline stage updates with clear saving and saved feedback.
+- [ ] Simulate 300–1500 ms save latency and a default 10% failure probability.
+- [ ] Make failed saves visible and provide retry.
+- [ ] Allow users to revert pending, unsaved intentions.
+- [ ] Offer Undo for successful operations only when safe; perform Undo as a version-checked mutation.
+- [ ] Handle rapid consecutive edits to the same deal safely.
+- [ ] Prevent stale responses from overwriting newer state.
+
+## Bulk mutations
+
+- [ ] Select individual and multiple deals, including records across pages or virtualized windows.
+- [ ] Select all records matching active filters and communicate the selection scope and count.
+- [ ] Snapshot selected IDs before an operation and keep selection stable during background changes.
+- [ ] Show non-blocking progress.
+- [ ] Preserve successful changes when other records fail and report accurate totals.
+- [ ] Retry failed records only and report conflicts separately.
+- [ ] Offer safe Undo for successfully updated records.
+- [ ] Guard against accidental large destructive stage changes.
+
+## Collaboration and simulation
+
+- [ ] Reflect simulated teammate updates promptly without unexpectedly changing focus, selection, or scroll position.
+- [ ] Avoid disruptive background row reordering and allow users to refresh pending ordering or membership changes.
+- [ ] Detect version conflicts and prevent silent overwrites.
+- [ ] Show both the latest committed value and the user's intended value for a conflict.
+- [ ] Let users explicitly keep the latest value or reapply their intention.
+- [ ] Provide adjustable latency, failure probability, teammate-update toggle/frequency, offline simulation, practical deterministic triggers, and reset controls.
+- [ ] Default to 300–1500 ms latency, 10% save failure probability, and enabled teammate simulation.
+
+## Accessibility
+
+- [ ] Support keyboard navigation between deals, keyboard selection, and keyboard stage editing.
+- [ ] Provide visible focus and automatically scroll focused rows into view.
+- [ ] Use accessible semantic HTML and accessible dialogs, dropdowns, and buttons.
+- [ ] Keep shortcuts discoverable and avoid interfering with native keyboard interactions.
+
+## Reliability and testing
+
+- [ ] Handle offline scenarios, network failures, and recovery without showing unsaved changes as saved.
+- [ ] Provide meaningful loading, empty, and error states.
+- [ ] Add automated tests for prioritization, filtering, mutation outcomes, retries, Undo, stale responses, concurrency, partial bulk results, and keyboard-critical workflows.
+- [ ] Clean up timers and subscriptions when their owners unmount or simulations stop.
+- [ ] Document material trade-offs, assumptions, and limitations honestly.
+
+## Submission
+
+- [ ] Provide setup instructions and a one-command application startup.
+- [ ] Prepare a 1–2 page write-up covering UX decisions, rejected alternatives, failed saves, teammate updates, assumptions, limitations, and potential improvements.
+- [ ] Record a 2–3 minute product demonstration.

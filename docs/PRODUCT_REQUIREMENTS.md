@@ -1,0 +1,85 @@
+# Product requirements
+
+## Product
+
+**Opportunities Workspace — Sales Pipeline** is a HighLevel SDE 2/3 frontend take-home assignment. It is intended for a B2B sales team of 20 people sharing approximately 50,000 potential deals; some stages may contain 10,000 deals.
+
+Each deal represents a potential sale and has a company, deal value, owner, and stage. The pipeline stages are:
+
+1. New Lead
+2. Contacted
+3. Demo Done
+4. Proposal Sent
+5. Negotiation
+6. Won
+7. Lost
+
+There is no real backend. The planned application will include an independent in-app fake API that simulates latency, failed saves, offline conditions, and teammate changes.
+
+## Users and needs
+
+- **Sales representative:** identify today's follow-ups, prioritize valuable opportunities, move individual deals quickly, and know whether changes saved.
+- **Sales manager:** see the shared pipeline; filter by owner, stage, and priority; identify overdue and stagnant deals.
+- **Sales operations executive:** manage thousands of deals, perform large bulk stage updates, and understand successes, failures, and conflicts.
+- **All users:** complete core workflows with keyboard access.
+
+The product should address these customer pains:
+
+1. “I don't know which deals to work on today.”
+2. “I moved a deal, but it didn't save, and nobody told me.”
+3. “Deals keep jumping around because teammates are editing at the same time.”
+4. “At quarter end I need to move thousands of old deals to Lost, and I can only do it a few at a time.”
+5. “I can't use a mouse for long.”
+
+## Mandatory assignment requirements
+
+- Remain smooth and responsive with 50,000 deals, including large stages.
+- Support moving one deal or many deals between stages.
+- Simulate save latency randomly between 300 and 1500 ms and default save failure probability of 10%.
+- Reflect simulated teammate changes without unnecessarily disrupting users.
+- Support keyboard-driven operation.
+- Provide adjustable controls for the fake API simulation.
+
+## Planned workflows and product decisions
+
+The primary experience is a **table-first workspace** with a compact pipeline-stage overview. Do not build a separate Kanban view. A table better supports information density, large datasets, filtering, sorting, bulk selection, keyboard access, and deal comparison.
+
+### Daily prioritization
+
+Plan views for **Needs Attention**, **Updated Today**, **My Deals**, and **All Deals**. Provide search and relevant stage, owner, and date filters. Make prioritization rules transparent. Needs Attention should include open deals with due or overdue follow-ups and exclude Won and Lost deals.
+
+### Individual updates
+
+Plan inline stage editing with explicit saving, saved, failed, and conflict states. Failed operations should be retryable; unsaved intentions should be revertible. Undo of a successful save must be a new operation and should be available only when safe.
+
+### Bulk updates
+
+Plan row selection, clear selection counts and scope, and selection of all records matching the current filters. Snapshot selected IDs before execution. Show progress without blocking the workspace. Preserve successful changes when other records fail; allow retry of failed records only; report conflicts separately; offer safe Undo for successful changes. Add safeguards against accidental large destructive stage changes.
+
+### Collaboration
+
+Reflect teammate changes promptly while preserving focus, selection, and scroll position. Avoid unexpected background row reordering. Let users refresh pending ordering or membership changes. On conflict, show the latest committed value and the user's intended value; allow keeping the latest value or explicitly reapplying the intention.
+
+### Accessibility
+
+Plan keyboard navigation between deals, keyboard selection and stage editing, accessible controls and dialogs, visible focus, and automatic scrolling of focused rows into view. Shortcuts should be discoverable and must not interfere with native keyboard interactions.
+
+## Design direction
+
+Build a professional enterprise CRM workspace, not a generic developer dashboard:
+
+- Restrained visual hierarchy, light neutral backgrounds, white surfaces, consistent spacing and typography, subtle borders and shadows, and accessible contrast.
+- Restrained blue primary accent and semantic colors for success, warning, error, and deal stages.
+- Compact but readable table density, clear hierarchy, and consistent loading, empty, and error states.
+- Responsive layouts that retain core workflows; use tooltips where they clarify controls.
+- Avoid excessive gradients, decorative animation, oversized cards, unnecessary illustrations, excessive rounding, fake navigation links, and features outside the assignment.
+
+Usability and reliability take precedence over decorative polish.
+
+## Scope boundaries
+
+Do not implement authentication, a real backend, extra CRM pages, real WebSocket infrastructure, a separate Kanban board, AI lead scoring, unnecessary CRUD, or decorative features unrelated to user workflows. The assignment recommends approximately six hours: prioritize a small, thoughtful, complete product over an oversized unfinished one.
+
+## Submission expectations
+
+The eventual submission should include a GitHub repository, one-command startup, setup instructions, a short 1–2 page write-up explaining UX choices and rejected alternatives, failed-save and teammate-update behavior, assumptions and limitations, and what could improve with more time. A 2–3 minute screen recording is also expected.

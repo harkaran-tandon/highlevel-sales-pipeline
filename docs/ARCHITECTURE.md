@@ -1,0 +1,53 @@
+# Architecture
+
+## Current foundation
+
+The project is initialized with React, strict TypeScript, Vite, Tailwind CSS 4, Lucide React, ESLint, Prettier, and npm. The current app is a placeholder; the capabilities below are plans, not implemented behavior.
+
+## Planned boundaries
+
+Keep three responsibilities distinct:
+
+1. **UI:** accessible views and controls for browsing, filtering, selecting, and editing deals.
+2. **Business logic:** pure, testable functions for prioritization, filtering, selection, mutation decisions, and conflict handling.
+3. **Fake API:** an independent in-app simulator responsible for committed server state, latency, failures, offline conditions, and teammate updates.
+
+Do not introduce a real backend or real WebSocket infrastructure. Keep committed data separate from client-side pending intentions so failed or conflicting changes remain visible rather than appearing saved.
+
+## Data and scale
+
+- Generate a deterministic, realistic dataset of 50,000 deals and 20 owners.
+- Use stable, unique deal IDs; store selection by ID, never by row position.
+- Normalize deal entities and use granular subscriptions where useful.
+- Consider fields `id`, `name`, `company`, `ownerId`, `value`, `stage`, `createdAt`, `updatedAt`, `nextFollowUpAt`, `updatedBy`, and `version`. This is a proposed schema, not a mandated external contract.
+- Use virtualization for large result sets and avoid rendering all 50,000 rows at once.
+- Keep background synchronization independent of rendered row ordering and preserve current focus, selection, and scroll position.
+- Use efficient bounded bulk batches; do not create tens of thousands of simultaneous requests or timers. Throttle progress notifications to avoid excessive rendering.
+
+## Mutations and concurrency
+
+- Give each deal a version and validate expected versions atomically when fake-server changes commit.
+- Keep pending user intent separate from committed values.
+- Prevent stale responses from overwriting newer state; coordinate rapid mutations to the same deal safely.
+- Distinguish network/offline failures from version conflicts.
+- Retry with safe operation semantics. Retry only failed bulk records.
+- Implement Undo as a new version-checked mutation, not a client-only rollback.
+- Preserve successful records on partial bulk failure; report successes, failures, and conflicts accurately.
+- Snapshot IDs before bulk execution and keep selection stable when page, virtual window, or background data changes.
+- On conflict, show committed and intended values and require explicit resolution; do not silently overwrite.
+
+## Simulator controls
+
+Plan a discoverable panel with adjustable minimum/maximum latency, failure probability, automatic teammate-update toggle and frequency, offline simulation, deterministic failure/conflict triggers where practical, and reset-to-default controls.
+
+Defaults: 300–1500 ms save latency, 10% save failure probability, and teammate simulation enabled. Changes to simulator controls should be explicit and observable.
+
+## State and libraries
+
+Choose state and table tools only when implementation demonstrates a concrete need. Zustand, TanStack Table, and TanStack Virtual are candidates, not requirements; avoid adding dependencies prematurely. Accessible UI primitives and Sonner may be used if they materially improve the experience. Use a deterministic custom data generator or Faker as appropriate. Vitest and React Testing Library are planned test options; Playwright may be added for critical end-to-end workflows if time permits.
+
+Favor simple, domain-specific modules over premature abstraction. Keep components focused, use strict types, handle asynchronous operations explicitly, and clean up subscriptions and timers.
+
+## Validation and honest reporting
+
+Run relevant lint, type, build, and test validation after implementation changes. Add meaningful tests for business logic, mutation outcomes, concurrency, bulk partial failures, and keyboard workflows. Document trade-offs and limitations; do not describe planned behavior as implemented.
