@@ -26,6 +26,7 @@ export default function SimulatorPanel({ onClose }: SimulatorPanelProps) {
   >(snapshot.teammateIntervalMs);
   const [settingsError, setSettingsError] = useState('');
   const [activityError, setActivityError] = useState('');
+  const [targetDealId, setTargetDealId] = useState('');
   const networkDraftDirty =
     networkDraft.minimumLatencyMs !== snapshot.network.minimumLatencyMs ||
     networkDraft.maximumLatencyMs !== snapshot.network.maximumLatencyMs ||
@@ -80,7 +81,7 @@ export default function SimulatorPanel({ onClose }: SimulatorPanelProps) {
 
   function triggerTeammateUpdate() {
     try {
-      pipelineSimulator.triggerTeammateUpdate();
+      pipelineSimulator.triggerTeammateUpdate(targetDealId.trim() || undefined);
       setActivityError('');
     } catch (error) {
       setActivityError(getErrorMessage(error));
@@ -138,9 +139,8 @@ export default function SimulatorPanel({ onClose }: SimulatorPanelProps) {
         <div className="simulator-notice" id="simulator-notice" role="note">
           <Activity size={16} aria-hidden="true" />
           <p>
-            Table stage changes use this in-memory API. Successful saves update
-            the workspace; teammate updates are merged when a save detects a
-            conflict. Full background synchronization is not connected.
+            This in-app simulation synchronizes teammate changes while online.
+            Offline teammate changes are reconciled when connectivity returns.
           </p>
         </div>
 
@@ -264,7 +264,8 @@ export default function SimulatorPanel({ onClose }: SimulatorPanelProps) {
             <div>
               <h3>Teammate activity</h3>
               <p>
-                Teammates update server records independently of offline mode.
+                Teammates update authoritative records, including while you are
+                offline.
               </p>
             </div>
             <span
@@ -309,6 +310,19 @@ export default function SimulatorPanel({ onClose }: SimulatorPanelProps) {
               <span>ms</span>
             </span>
           </label>
+          <label className="simulator-inline-field">
+            <span>Target deal ID (optional)</span>
+            <input
+              aria-label="Target deal ID for manual teammate update"
+              type="text"
+              value={targetDealId}
+              placeholder="Blank selects a random deal"
+              onChange={(event) => {
+                setActivityError('');
+                setTargetDealId(event.currentTarget.value);
+              }}
+            />
+          </label>
           <button
             className="button button-secondary"
             type="button"
@@ -327,12 +341,14 @@ export default function SimulatorPanel({ onClose }: SimulatorPanelProps) {
           </button>
           {snapshot.lastTeammateUpdate && (
             <p className="simulator-help" role="status">
-              Last server-only update: {snapshot.lastTeammateUpdate.dealId},
+              Last simulated update: {snapshot.lastTeammateUpdate.dealId},
               version {snapshot.lastTeammateUpdate.version} by{' '}
               {OWNERS.find(
                 (owner) => owner.id === snapshot.lastTeammateUpdate?.actorId,
               )?.name ?? 'teammate'}
-              .
+              {snapshot.network.offline
+                ? ' · workspace will reconcile when online.'
+                : ' · synchronized to the workspace.'}
             </p>
           )}
           {activityError && (

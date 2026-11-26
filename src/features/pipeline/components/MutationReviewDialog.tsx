@@ -43,7 +43,8 @@ export default function MutationReviewDialog({
   if (!deal || !mutation || !operation) return null;
 
   const isConflict = mutation.status === 'conflict';
-  const isUndo = operation.mode === 'undo';
+  const isUndo = operation.mode === 'undo' || operation.mode === 'bulk_undo';
+  const isBulk = operation.mode === 'bulk' || operation.mode === 'bulk_undo';
   const savedStage = DEAL_STAGE_BY_ID.get(deal.stage)?.label ?? deal.stage;
   const intendedStage =
     DEAL_STAGE_BY_ID.get(intention ?? operation.request.targetStage)?.label ??
@@ -147,7 +148,11 @@ export default function MutationReviewDialog({
                     close();
                   }}
                 >
-                  {isUndo ? 'Retry Undo' : 'Retry save'}
+                  {isUndo
+                    ? 'Retry Undo'
+                    : isBulk
+                      ? 'Retry this record'
+                      : 'Retry save'}
                 </button>
               )}
               <button
@@ -158,7 +163,13 @@ export default function MutationReviewDialog({
                   close();
                 }}
               >
-                {isUndo ? 'Cancel Undo' : 'Revert change'}
+                {isBulk
+                  ? isUndo
+                    ? 'Skip Undo'
+                    : 'Skip this record'
+                  : isUndo
+                    ? 'Cancel Undo'
+                    : 'Revert change'}
               </button>
             </>
           )}

@@ -448,6 +448,139 @@ describe('FakePipelineApi concurrency and idempotency', () => {
   });
 });
 
+describe('FakePipelineApi batch stage updates', () => {
+  const batchDeals = [
+    makeDeal({ id: 'OP-BATCH-1' }),
+    makeDeal({ id: 'OP-BATCH-2' }),
+    makeDeal({ id: 'OP-BATCH-3' }),
+  ];
+
+  function batchRequests(): StageUpdateRequest[] {
+    return batchDeals.map((deal, index) => ({
+      operationId: `bulk-operation:${index}`,
+      dealId: deal.id,
+      targetStage: 'contacted',
+      expectedVersion: 1,
+      actorId: CURRENT_USER_ID,
+    }));
+  }
+
+  it('commits each changed record with one shared simulated delay', async () => {
+    const sleep = vi.fn(async () => {});
+    const api = createApi(batchDeals, { sleep });
+    const result = await api.updateDealStages(batchRequests());
+
+    expect(sleep).toHaveBeenCalledTimes(1);
+    expect(result.map((item) => item.type)).toEqual([
+      'success',
+      'success',
+      'success',
+    ]);
+    expect(api.getDeals().map((deal) => deal.version)).toEqual([2, 2, 2]);
+    expect(api.getDeals().map((deal) => deal.updatedBy)).toEqual([
+      CURRENT_USER_ID,
+      CURRENT_USER_ID,
+      CURRENT_USER_ID,
+    ]);
+  });
+
+  it('reports deterministic failure independently and commits remaining records', async () => {
+    const api = createApi(batchDeals);
+    api.armFailNextSave();
+    const result = await api.updateDealStages(batchRequests());
+
+    expect(result.map((item) => item.type)).toEqual([
+      'network_failure',
+      'success',
+      'success',
+    ]);
+    expect(api.getDeals().map((deal) => deal.version)).toEqual([1, 2, 2]);
+  });
+
+  it('reports a real teammate version conflict beside successful records', async () => {
+    const api = createApi(batchDeals);
+    api.armConflictNextSave();
+    const result = await api.updateDealStages(batchRequests());
+
+    expect(result.map((item) => item.type)).toEqual([
+      'conflict',
+      'success',
+      'success',
+    ]);
+    expect(api.getDeal('OP-BATCH-1')?.version).toBe(2);
+    expect(api.getDeal('OP-BATCH-2')?.stage).toBe('contacted');
+  });
+
+  it('independently rejects stale versions and handles current-version no-ops', async () => {
+    const api = createApi([
+      batchDeals[0],
+      makeDeal({ id: 'OP-BATCH-2', version: 2 }),
+      makeDeal({ id: 'OP-BATCH-3', stage: 'contacted' }),
+    ]);
+    const requests = batchRequests();
+    requests[1].expectedVersion = 1;
+    const result = await api.updateDealStages(requests);
+
+    expect(result.map((item) => item.type)).toEqual([
+      'success',
+      'conflict',
+      'success',
+    ]);
+    expect(result[2]).toMatchObject({ type: 'success', changed: false });
+    expect(api.getDeal('OP-BATCH-3')?.version).toBe(1);
+  });
+
+  it('replays successful operation IDs without a second commit', async () => {
+    const api = createApi(batchDeals);
+    const requests = batchRequests();
+    const first = await api.updateDealStages(requests);
+    const second = await api.updateDealStages(requests);
+
+    expect(second).toEqual(first);
+    expect(api.getDeals().map((deal) => deal.version)).toEqual([2, 2, 2]);
+  });
+
+  it('fails all uncommitted records offline and rejects oversized batches', async () => {
+    const api = createApi(batchDeals);
+    api.setNetworkSettings({
+      ...api.getSimulatorControls().network,
+      offline: true,
+    });
+    const result = await api.updateDealStages(batchRequests());
+    expect(result.every((item) => item.type === 'network_failure')).toBe(true);
+    expect(api.getDeals().map((deal) => deal.version)).toEqual([1, 1, 1]);
+    await expect(
+      api.updateDealStages(
+        Array.from({ length: 201 }, (_, index) =>
+          request({
+            operationId: `too-large-${index}`,
+            dealId: 'OP-BATCH-1',
+          }),
+        ),
+      ),
+    ).rejects.toThrow('cannot exceed 200');
+  });
+
+  it('keeps already committed entries when connectivity drops during batch latency', async () => {
+    const delay = createDeferred<void>();
+    const api = createApi(batchDeals, { sleep: () => delay.promise });
+    const pending = api.updateDealStages(batchRequests());
+    api.setNetworkSettings({
+      ...api.getSimulatorControls().network,
+      offline: true,
+    });
+    api.setNetworkSettings({
+      ...api.getSimulatorControls().network,
+      offline: false,
+    });
+    delay.resolve();
+
+    const result = await pending;
+    expect(result.every((item) => item.type === 'network_failure')).toBe(true);
+    expect(api.getDeals().map((deal) => deal.version)).toEqual([1, 1, 1]);
+  });
+});
+
 describe('FakePipelineApi change events', () => {
   it('emits only committed changes and supports unsubscription', async () => {
     const api = createApi();

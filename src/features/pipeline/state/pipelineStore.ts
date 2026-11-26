@@ -1,14 +1,90 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { CURRENT_USER_ID } from '../constants';
 import { fakePipelineApi } from '../api/pipelineSimulation';
-import type { StageUpdateRequest, StageUpdateResult } from '../api/apiTypes';
+import {
+  MAX_STAGE_UPDATE_BATCH_SIZE,
+  type DealChangedEvent,
+  type StageUpdateRequest,
+  type StageUpdateResult,
+} from '../api/apiTypes';
 import type { Deal, DealStage } from '../types';
 
 const ENTITY_BUCKET_COUNT = 256;
 const DEFAULT_UNDO_LIMIT = 20;
+export const BULK_BATCH_SIZE = MAX_STAGE_UPDATE_BATCH_SIZE;
+export const BULK_MAX_CONCURRENT_BATCHES = 3;
+export const LARGE_BULK_CONFIRMATION_THRESHOLD = 100;
+const MAX_BULK_RECORDS = 50_000;
 
 export type MutationStatus = 'saving' | 'failed' | 'conflict';
-export type MutationMode = 'stage' | 'undo';
+export type MutationMode = 'stage' | 'undo' | 'bulk' | 'bulk_undo';
+export type BulkRecordStatus =
+  | 'pending'
+  | 'processing'
+  | 'succeeded'
+  | 'failed'
+  | 'conflict'
+  | 'skipped'
+  | 'invalid';
+export type BulkDisposition = 'keep_latest' | 'apply_intended';
+
+export interface BulkCounts {
+  pending: number;
+  processing: number;
+  succeeded: number;
+  failed: number;
+  conflict: number;
+  skipped: number;
+  invalid: number;
+}
+
+export interface BulkRecord {
+  dealId: string;
+  dealName: string;
+  status: BulkRecordStatus;
+  request?: StageUpdateRequest;
+  snapshotRequest?: StageUpdateRequest;
+  previousStage?: DealStage;
+  undoPreviousStage?: DealStage;
+  committedVersion?: number;
+  undoStatus?: BulkRecordStatus;
+  undoRequest?: StageUpdateRequest;
+  reason?: string;
+  latestVersion?: number;
+}
+
+export interface BulkOperation {
+  id: string;
+  targetStage: DealStage;
+  actorId: string;
+  total: number;
+  phase:
+    | 'moving'
+    | 'retrying'
+    | 'resolving'
+    | 'undoing'
+    | 'retrying_undo'
+    | 'complete';
+  batches: ReadonlyMap<number, readonly BulkRecord[]>;
+  recordPositions: ReadonlyMap<
+    string,
+    { batchIndex: number; recordIndex: number }
+  >;
+  counts: BulkCounts;
+  failedIds: readonly string[];
+  conflictIds: readonly string[];
+  succeededIds: readonly string[];
+  undoCounts: BulkCounts;
+  undoIds: readonly string[];
+  undoInProgress: boolean;
+}
+
+interface BulkQueueItem {
+  dealId: string;
+  request: StageUpdateRequest;
+  previousStage?: DealStage;
+  mode: 'bulk' | 'bulk_undo';
+}
 
 export interface MutationOperation {
   request: StageUpdateRequest;
@@ -33,14 +109,30 @@ export interface UndoEntry {
   expectedVersion: number;
 }
 
+export interface TeammateDealChange {
+  previous: Deal;
+  latest: Deal;
+}
+
 export interface PipelineStoreState {
   committedBuckets: ReadonlyMap<number, ReadonlyMap<string, Deal>>;
   dealIds: readonly string[];
   committedRevision: number;
+  displayOrderRevision: number;
+  connectionStatus: 'online' | 'offline' | 'resynchronizing' | 'error';
+  lastSynchronizedAt: number | null;
+  teammateChanges: ReadonlyMap<string, TeammateDealChange>;
+  syncError: string | null;
   pendingIntentions: ReadonlyMap<string, DealStage>;
   mutationStates: ReadonlyMap<string, DealMutationState>;
   operationMetadata: ReadonlyMap<string, MutationOperation>;
   undoHistory: readonly UndoEntry[];
+  bulkOperation: BulkOperation | null;
+  bulkLockedIds: ReadonlySet<string>;
+  connect: () => void;
+  disconnect: () => void;
+  resynchronize: () => Promise<void>;
+  clearTeammateChanges: () => void;
   saveStage: (
     dealId: string,
     targetStage: DealStage,
@@ -50,18 +142,39 @@ export interface PipelineStoreState {
   keepLatest: (dealId: string) => void;
   applyMyChange: (dealId: string) => Promise<StageUpdateResult | null>;
   undo: (operationId: string) => Promise<StageUpdateResult | null>;
+  startBulk: (
+    dealIds: readonly string[],
+    targetStage: DealStage,
+  ) => Promise<void>;
+  retryBulkFailures: () => Promise<void>;
+  retryBulkDeal: (dealId: string) => Promise<void>;
+  resolveBulkConflict: (
+    dealId: string,
+    disposition: BulkDisposition,
+  ) => Promise<void>;
+  undoBulk: () => Promise<void>;
+  retryBulkUndo: () => Promise<void>;
+  skipBulkDeal: (dealId: string) => void;
+  dismissBulk: () => void;
 }
 
 export interface PipelineStoreOptions {
   createOperationId?: () => string;
   undoLimit?: number;
+  now?: () => number;
 }
 
 export type PipelineStore = StoreApi<PipelineStoreState>;
 
 type PipelineApi = Pick<
   typeof fakePipelineApi,
-  'getDeals' | 'getDeal' | 'updateDealStage'
+  | 'getDeals'
+  | 'getDeal'
+  | 'getSimulatorControls'
+  | 'subscribe'
+  | 'subscribeSimulatorControls'
+  | 'updateDealStage'
+  | 'updateDealStages'
 >;
 
 let operationSequence = 0;
@@ -142,6 +255,62 @@ function updateCommittedBuckets(
   return nextBuckets;
 }
 
+function updateCommittedBucketsBatch(
+  buckets: ReadonlyMap<number, ReadonlyMap<string, Deal>>,
+  deals: readonly Deal[],
+): ReadonlyMap<number, ReadonlyMap<string, Deal>> {
+  const nextBuckets = new Map(buckets);
+  const changedBuckets = new Map<number, Map<string, Deal>>();
+  for (const deal of deals) {
+    const bucketId = bucketForDealId(deal.id);
+    let bucket = changedBuckets.get(bucketId);
+    if (!bucket) {
+      bucket = new Map(buckets.get(bucketId));
+      changedBuckets.set(bucketId, bucket);
+    }
+    bucket.set(deal.id, Object.freeze({ ...deal }));
+  }
+  for (const [bucketId, bucket] of changedBuckets) {
+    nextBuckets.set(bucketId, bucket);
+  }
+  return nextBuckets;
+}
+
+function emptyBulkCounts(): BulkCounts {
+  return {
+    pending: 0,
+    processing: 0,
+    succeeded: 0,
+    failed: 0,
+    conflict: 0,
+    skipped: 0,
+    invalid: 0,
+  };
+}
+
+function moveBulkCount(
+  counts: BulkCounts,
+  from: BulkRecordStatus,
+  to: BulkRecordStatus,
+): BulkCounts {
+  if (from === to) return counts;
+  return {
+    ...counts,
+    [from]: counts[from] - 1,
+    [to]: counts[to] + 1,
+  };
+}
+
+export function getBulkRecord(
+  operation: BulkOperation,
+  dealId: string,
+): BulkRecord | undefined {
+  const position = operation.recordPositions.get(dealId);
+  return position
+    ? operation.batches.get(position.batchIndex)?.[position.recordIndex]
+    : undefined;
+}
+
 function describeFailure(
   result: Extract<
     StageUpdateResult,
@@ -168,12 +337,183 @@ export function createPipelineStore(
 ): PipelineStore {
   const initial = createBuckets(api.getDeals());
   const idFactory = options.createOperationId ?? createOperationId;
+  const now = options.now ?? Date.now;
   const undoLimit = options.undoLimit ?? DEFAULT_UNDO_LIMIT;
   if (!Number.isInteger(undoLimit) || undoLimit < 1) {
     throw new RangeError('Undo history capacity must be positive.');
   }
 
   const store = createStore<PipelineStoreState>()((set, get) => {
+    let bulkQueueRunning = false;
+    let connected = false;
+    let everConnected = false;
+    let networkOffline = api.getSimulatorControls().network.offline;
+    let reconciliationSequence = 0;
+    let unsubscribeChanges: (() => void) | undefined;
+    let unsubscribeControls: (() => void) | undefined;
+    let eventFlushTimer: ReturnType<typeof setTimeout> | undefined;
+    const queuedEvents = new Map<string, DealChangedEvent>();
+
+    function mergeAuthoritativeSnapshots(
+      deals: readonly Deal[],
+      teammateUpdates: boolean,
+    ): number {
+      const current = get();
+      const changedDeals: Deal[] = [];
+      const teammateChanges = new Map(current.teammateChanges);
+      for (const deal of deals) {
+        const existing = getCommittedDeal(current, deal.id);
+        if (!existing || deal.version <= existing.version) continue;
+        changedDeals.push(deal);
+        if (teammateUpdates && deal.updatedBy !== CURRENT_USER_ID) {
+          const previous = teammateChanges.get(deal.id)?.previous ?? existing;
+          teammateChanges.set(deal.id, { previous, latest: deal });
+        }
+      }
+      if (changedDeals.length === 0) return 0;
+      const committedBuckets = updateCommittedBucketsBatch(
+        current.committedBuckets,
+        changedDeals,
+      );
+      set({
+        committedBuckets,
+        committedRevision: current.committedRevision + 1,
+        teammateChanges,
+      });
+      return changedDeals.length;
+    }
+
+    function flushQueuedEvents(): void {
+      eventFlushTimer = undefined;
+      if (!connected || networkOffline || queuedEvents.size === 0) {
+        queuedEvents.clear();
+        return;
+      }
+      const events = [...queuedEvents.values()];
+      queuedEvents.clear();
+      const current = get();
+      const changedDeals: Deal[] = [];
+      const teammateChanges = new Map(current.teammateChanges);
+      for (const event of events) {
+        const existing = getCommittedDeal(current, event.dealId);
+        if (!existing || event.version <= existing.version) continue;
+        changedDeals.push(event.deal);
+        if (event.source === 'teammate') {
+          const previous =
+            teammateChanges.get(event.dealId)?.previous ?? existing;
+          teammateChanges.set(event.dealId, {
+            previous,
+            latest: event.deal,
+          });
+        }
+      }
+      if (changedDeals.length === 0) return;
+      set({
+        committedBuckets: updateCommittedBucketsBatch(
+          current.committedBuckets,
+          changedDeals,
+        ),
+        committedRevision: current.committedRevision + 1,
+        teammateChanges,
+        lastSynchronizedAt: now(),
+      });
+    }
+
+    function enqueueChangeEvent(event: DealChangedEvent): void {
+      if (!connected || networkOffline) return;
+      const queued = queuedEvents.get(event.dealId);
+      if (!queued || event.version > queued.version) {
+        queuedEvents.set(event.dealId, event);
+      }
+      if (eventFlushTimer === undefined) {
+        eventFlushTimer = setTimeout(flushQueuedEvents, 0);
+      }
+    }
+
+    async function reconcileFromServer(): Promise<void> {
+      if (!connected || networkOffline) return;
+      const sequence = ++reconciliationSequence;
+      set({ connectionStatus: 'resynchronizing', syncError: null });
+      try {
+        const snapshot = api.getDeals();
+        await Promise.resolve();
+        if (
+          !connected ||
+          networkOffline ||
+          sequence !== reconciliationSequence
+        ) {
+          return;
+        }
+        mergeAuthoritativeSnapshots(snapshot, true);
+        set({
+          connectionStatus: 'online',
+          lastSynchronizedAt: now(),
+          syncError: null,
+        });
+      } catch (error) {
+        if (!connected || sequence !== reconciliationSequence) return;
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Unable to synchronize the latest deal data.';
+        console.error('Pipeline resynchronization failed.', error);
+        set({
+          connectionStatus: 'error',
+          syncError: message,
+        });
+      }
+    }
+
+    function handleControlsChanged(): void {
+      const isOffline = api.getSimulatorControls().network.offline;
+      const wasOffline = networkOffline;
+      networkOffline = isOffline;
+      if (isOffline) {
+        reconciliationSequence += 1;
+        set({ connectionStatus: 'offline', syncError: null });
+      } else if (wasOffline && connected) {
+        void reconcileFromServer();
+      }
+    }
+
+    function connect(): void {
+      if (connected) return;
+      connected = true;
+      unsubscribeChanges = api.subscribe(enqueueChangeEvent);
+      unsubscribeControls = api.subscribeSimulatorControls(
+        handleControlsChanged,
+      );
+      const wasConnected = everConnected;
+      everConnected = true;
+      networkOffline = api.getSimulatorControls().network.offline;
+      if (networkOffline) {
+        set({ connectionStatus: 'offline', syncError: null });
+      } else if (wasConnected) {
+        void reconcileFromServer();
+      } else {
+        set({
+          connectionStatus: 'online',
+          lastSynchronizedAt: now(),
+          syncError: null,
+        });
+      }
+    }
+
+    function disconnect(): void {
+      if (!connected) return;
+      connected = false;
+      reconciliationSequence += 1;
+      unsubscribeChanges?.();
+      unsubscribeChanges = undefined;
+      unsubscribeControls?.();
+      unsubscribeControls = undefined;
+      queuedEvents.clear();
+      if (eventFlushTimer !== undefined) {
+        clearTimeout(eventFlushTimer);
+        eventFlushTimer = undefined;
+      }
+    }
+
     async function runOperation(
       dealId: string,
       operation: MutationOperation,
@@ -225,7 +565,8 @@ export function createPipelineStore(
           operation.mode === 'stage' &&
           result.changed &&
           currentDeal &&
-          result.deal.version > currentDeal.version
+          result.deal.version >= currentDeal.version &&
+          result.deal.version > request.expectedVersion
         ) {
           const newEntry: UndoEntry = {
             operationId: request.operationId,
@@ -254,6 +595,9 @@ export function createPipelineStore(
         set({
           committedBuckets,
           committedRevision: current.committedRevision + (shouldMerge ? 1 : 0),
+          displayOrderRevision:
+            current.displayOrderRevision +
+            (result.changed && operation.mode !== 'bulk' ? 1 : 0),
           pendingIntentions,
           mutationStates,
           operationMetadata,
@@ -325,14 +669,384 @@ export function createPipelineStore(
       return runOperation(dealId, operation);
     }
 
+    function updateBulkRecords(
+      operationId: string,
+      items: readonly BulkQueueItem[],
+      results: readonly StageUpdateResult[],
+    ): void {
+      const current = get();
+      const operation = current.bulkOperation;
+      if (!operation || operation.id !== operationId) return;
+
+      const changedRecords = new Map<number, Map<number, BulkRecord>>();
+      const changedDeals: Deal[] = [];
+      const pendingIntentions = new Map(current.pendingIntentions);
+      const mutationStates = new Map(current.mutationStates);
+      const operationMetadata = new Map(current.operationMetadata);
+      let counts = operation.counts;
+      let undoCounts = operation.undoCounts;
+      const failedIds = new Set(operation.failedIds);
+      const conflictIds = new Set(operation.conflictIds);
+      const succeededIds = new Set(operation.succeededIds);
+      const undoIds = new Set(operation.undoIds);
+
+      for (const [index, item] of items.entries()) {
+        const position = operation.recordPositions.get(item.dealId);
+        const existing = getBulkRecord(operation, item.dealId);
+        const result = results[index];
+        if (!position || !existing || !result) continue;
+
+        const isUndo = item.mode === 'bulk_undo';
+        const previousStatus = isUndo
+          ? (existing.undoStatus ?? 'pending')
+          : existing.status;
+        let nextStatus: BulkRecordStatus;
+        let reason: string | undefined;
+        let updatedRecord: BulkRecord = {
+          ...existing,
+          request: item.request,
+          ...(isUndo ? { undoRequest: item.request } : {}),
+        };
+
+        if (result.type === 'success') {
+          nextStatus = result.changed ? 'succeeded' : 'skipped';
+          if (result.changed) {
+            const currentDeal = getCommittedDeal(current, item.dealId);
+            if (currentDeal && result.deal.version > currentDeal.version) {
+              changedDeals.push(result.deal);
+            }
+            if (!isUndo) {
+              updatedRecord = {
+                ...updatedRecord,
+                committedVersion: result.deal.version,
+                undoPreviousStage: item.previousStage ?? existing.previousStage,
+              };
+            }
+          }
+          pendingIntentions.delete(item.dealId);
+          mutationStates.delete(item.dealId);
+          operationMetadata.delete(item.dealId);
+        } else if (result.type === 'conflict') {
+          nextStatus = 'conflict';
+          reason =
+            'Another user changed this deal before the bulk save completed.';
+          updatedRecord = {
+            ...updatedRecord,
+            latestVersion: result.actualVersion,
+          };
+          const currentDeal = getCommittedDeal(current, item.dealId);
+          if (currentDeal && result.latestDeal.version > currentDeal.version) {
+            changedDeals.push(result.latestDeal);
+          }
+          pendingIntentions.set(item.dealId, item.request.targetStage);
+          mutationStates.set(item.dealId, {
+            status: 'conflict',
+            operationId: item.request.operationId,
+            reason,
+            retryable: false,
+          });
+          operationMetadata.set(item.dealId, {
+            request: item.request,
+            mode: item.mode,
+            previousStage:
+              item.previousStage ??
+              existing.previousStage ??
+              item.request.targetStage,
+            undoEntryId: operation.id,
+          });
+        } else if (result.type === 'network_failure') {
+          nextStatus = 'failed';
+          reason = describeFailure(result);
+          pendingIntentions.set(item.dealId, item.request.targetStage);
+          mutationStates.set(item.dealId, {
+            status: 'failed',
+            operationId: item.request.operationId,
+            reason,
+            retryable: result.retryable,
+          });
+          operationMetadata.set(item.dealId, {
+            request: item.request,
+            mode: item.mode,
+            previousStage:
+              item.previousStage ??
+              existing.previousStage ??
+              item.request.targetStage,
+            undoEntryId: operation.id,
+          });
+        } else {
+          nextStatus = 'invalid';
+          reason = `The request was rejected (${result.reason.replaceAll('_', ' ')}).`;
+          pendingIntentions.delete(item.dealId);
+          mutationStates.delete(item.dealId);
+          operationMetadata.delete(item.dealId);
+        }
+
+        updatedRecord = {
+          ...updatedRecord,
+          ...(isUndo
+            ? { undoStatus: nextStatus }
+            : { status: nextStatus, ...(reason ? { reason } : {}) }),
+        };
+        const batch = changedRecords.get(position.batchIndex) ?? new Map();
+        batch.set(position.recordIndex, updatedRecord);
+        changedRecords.set(position.batchIndex, batch);
+
+        if (isUndo) {
+          undoCounts = moveBulkCount(undoCounts, previousStatus, nextStatus);
+          if (nextStatus === 'conflict') conflictIds.add(item.dealId);
+          if (previousStatus === 'conflict' && nextStatus !== 'conflict') {
+            conflictIds.delete(item.dealId);
+          }
+          if (nextStatus === 'succeeded' || nextStatus === 'skipped') {
+            undoIds.delete(item.dealId);
+          }
+        } else {
+          counts = moveBulkCount(counts, previousStatus, nextStatus);
+          if (nextStatus === 'failed') failedIds.add(item.dealId);
+          else failedIds.delete(item.dealId);
+          if (nextStatus === 'conflict') conflictIds.add(item.dealId);
+          else conflictIds.delete(item.dealId);
+          if (nextStatus === 'succeeded') succeededIds.add(item.dealId);
+          else succeededIds.delete(item.dealId);
+        }
+      }
+
+      const batches = new Map(operation.batches);
+      for (const [batchIndex, updates] of changedRecords) {
+        const previousBatch = operation.batches.get(batchIndex);
+        if (!previousBatch) continue;
+        const nextBatch = [...previousBatch];
+        for (const [recordIndex, record] of updates) {
+          nextBatch[recordIndex] = record;
+        }
+        batches.set(batchIndex, nextBatch);
+      }
+      const committedBuckets =
+        changedDeals.length > 0
+          ? updateCommittedBucketsBatch(current.committedBuckets, changedDeals)
+          : current.committedBuckets;
+
+      set({
+        bulkOperation: {
+          ...operation,
+          batches,
+          counts,
+          undoCounts,
+          failedIds: [...failedIds],
+          conflictIds: [...conflictIds],
+          succeededIds: [...succeededIds],
+          undoIds: [...undoIds],
+        },
+        committedBuckets,
+        committedRevision:
+          current.committedRevision + (changedDeals.length > 0 ? 1 : 0),
+        pendingIntentions,
+        mutationStates,
+        operationMetadata,
+      });
+    }
+
+    function markBulkProcessing(
+      operationId: string,
+      items: readonly BulkQueueItem[],
+    ): void {
+      const current = get();
+      const operation = current.bulkOperation;
+      if (!operation || operation.id !== operationId) return;
+      const batches = new Map(operation.batches);
+      const changedRecords = new Map<number, Map<number, BulkRecord>>();
+      let counts = operation.counts;
+      let undoCounts = operation.undoCounts;
+
+      for (const item of items) {
+        const position = operation.recordPositions.get(item.dealId);
+        const record = getBulkRecord(operation, item.dealId);
+        if (!position || !record) continue;
+        const isUndo = item.mode === 'bulk_undo';
+        const previous = isUndo
+          ? (record.undoStatus ?? 'pending')
+          : record.status;
+        if (previous === 'processing') continue;
+        if (isUndo)
+          undoCounts = moveBulkCount(undoCounts, previous, 'processing');
+        else counts = moveBulkCount(counts, previous, 'processing');
+        const batch = changedRecords.get(position.batchIndex) ?? new Map();
+        batch.set(position.recordIndex, {
+          ...record,
+          request: item.request,
+          ...(isUndo
+            ? { undoStatus: 'processing', undoRequest: item.request }
+            : { status: 'processing' }),
+        });
+        changedRecords.set(position.batchIndex, batch);
+      }
+
+      for (const [batchIndex, updates] of changedRecords) {
+        const nextBatch = [...(operation.batches.get(batchIndex) ?? [])];
+        for (const [recordIndex, record] of updates) {
+          nextBatch[recordIndex] = record;
+        }
+        batches.set(batchIndex, nextBatch);
+      }
+      set({
+        bulkOperation: { ...operation, batches, counts, undoCounts },
+      });
+    }
+
+    async function runBulkQueue(
+      operationId: string,
+      items: readonly BulkQueueItem[],
+      phase: BulkOperation['phase'],
+    ): Promise<void> {
+      if (bulkQueueRunning) return;
+      if (items.length === 0) {
+        const operation = get().bulkOperation;
+        if (operation?.id === operationId) {
+          set({
+            bulkOperation: { ...operation, phase: 'complete' },
+            bulkLockedIds: new Set(),
+          });
+        }
+        return;
+      }
+
+      const lockIds = new Set(get().bulkLockedIds);
+      items.forEach((item) => lockIds.add(item.dealId));
+      const existing = get().bulkOperation;
+      if (!existing || existing.id !== operationId) return;
+      bulkQueueRunning = true;
+      set({
+        bulkOperation: { ...existing, phase },
+        bulkLockedIds: lockIds,
+      });
+
+      try {
+        const batches: BulkQueueItem[][] = [];
+        for (let index = 0; index < items.length; index += BULK_BATCH_SIZE) {
+          batches.push(items.slice(index, index + BULK_BATCH_SIZE));
+        }
+        let nextBatch = 0;
+        const processNext = async (): Promise<void> => {
+          while (nextBatch < batches.length) {
+            const batchIndex = nextBatch;
+            nextBatch += 1;
+            const batch = batches[batchIndex];
+            const operationState = get().bulkOperation;
+            if (!operationState || operationState.id !== operationId) return;
+            const processing = batch;
+            markBulkProcessing(operationId, processing);
+            const pendingIntentions = new Map(get().pendingIntentions);
+            const mutationStates = new Map(get().mutationStates);
+            const operationMetadata = new Map(get().operationMetadata);
+            for (const item of processing) {
+              pendingIntentions.set(item.dealId, item.request.targetStage);
+              mutationStates.set(item.dealId, {
+                status: 'saving',
+                operationId: item.request.operationId,
+                retryable: false,
+              });
+              operationMetadata.set(item.dealId, {
+                request: item.request,
+                mode: item.mode,
+                previousStage: item.previousStage ?? item.request.targetStage,
+                undoEntryId: operationId,
+              });
+            }
+            set({ pendingIntentions, mutationStates, operationMetadata });
+
+            let results: StageUpdateResult[];
+            try {
+              results = await api.updateDealStages(
+                processing.map((item) => item.request),
+              );
+            } catch (error) {
+              const reason =
+                error instanceof Error
+                  ? error.message
+                  : 'Unexpected batch error.';
+              results = processing.map((item) => ({
+                type: 'network_failure',
+                operationId: item.request.operationId,
+                dealId: item.dealId,
+                reason: 'simulated_failure',
+                retryable: true,
+              }));
+              console.error('Bulk stage-update batch failed.', reason);
+            }
+            updateBulkRecords(operationId, processing, results);
+          }
+        };
+
+        await Promise.all(
+          Array.from(
+            { length: Math.min(BULK_MAX_CONCURRENT_BATCHES, batches.length) },
+            () => processNext(),
+          ),
+        );
+
+        const finalState = get();
+        const finalOperation = finalState.bulkOperation;
+        if (!finalOperation || finalOperation.id !== operationId) return;
+        const remainingLocks = new Set(finalState.bulkLockedIds);
+        items.forEach((item) => remainingLocks.delete(item.dealId));
+        set({
+          bulkOperation: { ...finalOperation, phase: 'complete' },
+          bulkLockedIds: remainingLocks,
+          displayOrderRevision: finalState.displayOrderRevision + 1,
+        });
+      } finally {
+        bulkQueueRunning = false;
+      }
+    }
+
+    function makeBulkQueueItems(
+      operation: BulkOperation,
+      ids: readonly string[],
+      mode: 'bulk' | 'bulk_undo',
+    ): BulkQueueItem[] {
+      return ids.flatMap((dealId) => {
+        const record = getBulkRecord(operation, dealId);
+        if (!record) return [];
+        const request =
+          mode === 'bulk_undo' ? record.undoRequest : record.request;
+        if (!request) return [];
+        return [
+          {
+            dealId,
+            request,
+            previousStage:
+              mode === 'bulk_undo'
+                ? (record.undoPreviousStage ?? record.previousStage)
+                : record.previousStage,
+            mode,
+          },
+        ];
+      });
+    }
+
     return {
       committedBuckets: initial.buckets,
       dealIds: initial.dealIds,
       committedRevision: 0,
+      displayOrderRevision: 0,
+      connectionStatus: networkOffline ? 'offline' : 'online',
+      lastSynchronizedAt: null,
+      teammateChanges: new Map(),
+      syncError: null,
       pendingIntentions: new Map(),
       mutationStates: new Map(),
       operationMetadata: new Map(),
       undoHistory: [],
+      bulkOperation: null,
+      bulkLockedIds: new Set(),
+      connect,
+      disconnect,
+      resynchronize: reconcileFromServer,
+      clearTeammateChanges: () => {
+        if (get().teammateChanges.size > 0) {
+          set({ teammateChanges: new Map() });
+        }
+      },
 
       saveStage: (dealId, targetStage) => {
         const current = get();
@@ -340,6 +1054,7 @@ export function createPipelineStore(
         if (
           !deal ||
           current.mutationStates.has(dealId) ||
+          current.bulkLockedIds.has(dealId) ||
           deal.stage === targetStage
         ) {
           return Promise.resolve(null);
@@ -365,11 +1080,21 @@ export function createPipelineStore(
         if (status?.status !== 'failed' || !status.retryable || !operation) {
           return Promise.resolve(null);
         }
+        if (operation.mode === 'bulk' || operation.mode === 'bulk_undo') {
+          return get()
+            .retryBulkDeal(dealId)
+            .then(() => null);
+        }
         return startOperation(dealId, operation);
       },
 
       revert: (dealId) => {
         const current = get();
+        const operation = current.operationMetadata.get(dealId);
+        if (operation?.mode === 'bulk' || operation?.mode === 'bulk_undo') {
+          get().skipBulkDeal(dealId);
+          return;
+        }
         if (!current.pendingIntentions.has(dealId)) return;
         const pendingIntentions = new Map(current.pendingIntentions);
         pendingIntentions.delete(dealId);
@@ -384,6 +1109,10 @@ export function createPipelineStore(
         const current = get();
         if (current.mutationStates.get(dealId)?.status !== 'conflict') return;
         const operation = current.operationMetadata.get(dealId);
+        if (operation?.mode === 'bulk' || operation?.mode === 'bulk_undo') {
+          void get().resolveBulkConflict(dealId, 'keep_latest');
+          return;
+        }
         const pendingIntentions = new Map(current.pendingIntentions);
         pendingIntentions.delete(dealId);
         const mutationStates = new Map(current.mutationStates);
@@ -407,6 +1136,14 @@ export function createPipelineStore(
       applyMyChange: (dealId) => {
         const current = get();
         const existingOperation = current.operationMetadata.get(dealId);
+        if (
+          existingOperation?.mode === 'bulk' ||
+          existingOperation?.mode === 'bulk_undo'
+        ) {
+          return get()
+            .resolveBulkConflict(dealId, 'apply_intended')
+            .then(() => null);
+        }
         const latest = getCommittedDeal(current, dealId);
         const targetStage = current.pendingIntentions.get(dealId);
         if (
@@ -444,7 +1181,12 @@ export function createPipelineStore(
           (item) => item.operationId === operationId,
         );
         const deal = entry && getCommittedDeal(current, entry.dealId);
-        if (!entry || !deal || current.mutationStates.has(entry.dealId)) {
+        if (
+          !entry ||
+          !deal ||
+          current.mutationStates.has(entry.dealId) ||
+          current.bulkLockedIds.has(entry.dealId)
+        ) {
           return Promise.resolve(null);
         }
         const operation: MutationOperation = {
@@ -460,6 +1202,426 @@ export function createPipelineStore(
           undoEntryId: entry.operationId,
         };
         return startOperation(entry.dealId, operation);
+      },
+
+      startBulk: async (dealIds, targetStage) => {
+        const current = get();
+        if (
+          current.bulkOperation ||
+          dealIds.length === 0 ||
+          dealIds.length > MAX_BULK_RECORDS
+        ) {
+          return;
+        }
+
+        const bulkId = idFactory();
+        const actorId = CURRENT_USER_ID;
+        const records: BulkRecord[] = [];
+        const recordPositions = new Map<
+          string,
+          { batchIndex: number; recordIndex: number }
+        >();
+        const counts = emptyBulkCounts();
+        const queueItems: BulkQueueItem[] = [];
+
+        for (const [index, dealId] of [...new Set(dealIds)].entries()) {
+          const deal = getCommittedDeal(current, dealId);
+          let record: BulkRecord;
+          if (!deal) {
+            record = {
+              dealId,
+              dealName: dealId,
+              status: 'invalid',
+              reason: 'This deal is no longer available.',
+            };
+          } else {
+            const request: StageUpdateRequest = Object.freeze({
+              operationId: `${bulkId}:record:${index}`,
+              dealId,
+              targetStage,
+              expectedVersion: deal.version,
+              actorId,
+            });
+            if (current.mutationStates.has(dealId)) {
+              record = {
+                dealId,
+                dealName: deal.name,
+                status: 'skipped',
+                previousStage: deal.stage,
+                reason: 'An unresolved single-deal save already exists.',
+              };
+            } else if (deal.stage === targetStage) {
+              record = {
+                dealId,
+                dealName: deal.name,
+                status: 'skipped',
+                previousStage: deal.stage,
+                reason: 'Already in the destination stage.',
+              };
+            } else {
+              record = {
+                dealId,
+                dealName: deal.name,
+                status: 'pending',
+                request,
+                snapshotRequest: request,
+                previousStage: deal.stage,
+              };
+              queueItems.push({
+                dealId,
+                request,
+                previousStage: deal.stage,
+                mode: 'bulk',
+              });
+            }
+          }
+          counts[record.status] += 1;
+          records.push(Object.freeze(record));
+        }
+
+        const batches = new Map<number, readonly BulkRecord[]>();
+        for (let index = 0; index < records.length; index += BULK_BATCH_SIZE) {
+          const batchIndex = Math.floor(index / BULK_BATCH_SIZE);
+          const batch = records.slice(index, index + BULK_BATCH_SIZE);
+          batches.set(batchIndex, batch);
+          batch.forEach((record, recordIndex) => {
+            recordPositions.set(record.dealId, { batchIndex, recordIndex });
+          });
+        }
+        const bulkOperation: BulkOperation = {
+          id: bulkId,
+          targetStage,
+          actorId,
+          total: records.length,
+          phase: 'moving',
+          batches,
+          recordPositions,
+          counts,
+          failedIds: [],
+          conflictIds: [],
+          succeededIds: [],
+          undoCounts: emptyBulkCounts(),
+          undoIds: [],
+          undoInProgress: false,
+        };
+        set({
+          bulkOperation,
+          bulkLockedIds: new Set(queueItems.map((item) => item.dealId)),
+        });
+        await runBulkQueue(bulkId, queueItems, 'moving');
+      },
+
+      retryBulkFailures: async () => {
+        const operation = get().bulkOperation;
+        if (!operation || operation.phase !== 'complete') return;
+        const items = makeBulkQueueItems(
+          operation,
+          operation.failedIds,
+          'bulk',
+        ).filter(
+          (item) => get().mutationStates.get(item.dealId)?.status === 'failed',
+        );
+        await runBulkQueue(operation.id, items, 'retrying');
+      },
+
+      retryBulkDeal: async (dealId) => {
+        const current = get();
+        const operation = current.bulkOperation;
+        const mutation = current.mutationStates.get(dealId);
+        const metadata = current.operationMetadata.get(dealId);
+        if (
+          !operation ||
+          operation.phase !== 'complete' ||
+          mutation?.status !== 'failed' ||
+          !mutation.retryable ||
+          !metadata ||
+          (metadata.mode !== 'bulk' && metadata.mode !== 'bulk_undo')
+        ) {
+          return;
+        }
+        const mode = metadata.mode;
+        const item: BulkQueueItem = {
+          dealId,
+          request: metadata.request,
+          previousStage: metadata.previousStage,
+          mode,
+        };
+        await runBulkQueue(
+          operation.id,
+          [item],
+          mode === 'bulk' ? 'retrying' : 'retrying_undo',
+        );
+      },
+
+      resolveBulkConflict: async (dealId, disposition) => {
+        const current = get();
+        const operation = current.bulkOperation;
+        const record = operation && getBulkRecord(operation, dealId);
+        const mutation = current.mutationStates.get(dealId);
+        const metadata = current.operationMetadata.get(dealId);
+        const latest = getCommittedDeal(current, dealId);
+        if (
+          !operation ||
+          !record ||
+          operation.phase !== 'complete' ||
+          mutation?.status !== 'conflict' ||
+          !metadata ||
+          (metadata.mode !== 'bulk' && metadata.mode !== 'bulk_undo')
+        ) {
+          return;
+        }
+        const isUndo = metadata.mode === 'bulk_undo';
+        if (disposition === 'keep_latest' || !latest) {
+          const batches = new Map(operation.batches);
+          const position = operation.recordPositions.get(dealId);
+          if (!position) return;
+          const nextBatch = [
+            ...(operation.batches.get(position.batchIndex) ?? []),
+          ];
+          const previousStatus = isUndo
+            ? (record.undoStatus ?? 'conflict')
+            : record.status;
+          const nextRecord = {
+            ...record,
+            reason: 'Kept the latest saved stage.',
+            ...(isUndo
+              ? { undoStatus: 'skipped' as const }
+              : { status: 'skipped' as const }),
+          };
+          nextBatch[position.recordIndex] = nextRecord;
+          batches.set(position.batchIndex, nextBatch);
+          const conflictIds = operation.conflictIds.filter(
+            (id) => id !== dealId,
+          );
+          const pendingIntentions = new Map(current.pendingIntentions);
+          pendingIntentions.delete(dealId);
+          const mutationStates = new Map(current.mutationStates);
+          mutationStates.delete(dealId);
+          const operationMetadata = new Map(current.operationMetadata);
+          operationMetadata.delete(dealId);
+          set({
+            bulkOperation: {
+              ...operation,
+              batches,
+              counts: isUndo
+                ? operation.counts
+                : moveBulkCount(operation.counts, previousStatus, 'skipped'),
+              undoCounts: isUndo
+                ? moveBulkCount(operation.undoCounts, previousStatus, 'skipped')
+                : operation.undoCounts,
+              conflictIds,
+              undoIds: isUndo
+                ? operation.undoIds.filter((id) => id !== dealId)
+                : operation.undoIds,
+            },
+            pendingIntentions,
+            mutationStates,
+            operationMetadata,
+          });
+          return;
+        }
+
+        const intendedStage =
+          current.pendingIntentions.get(dealId) ?? metadata.request.targetStage;
+        if (latest.stage === intendedStage) {
+          await get().resolveBulkConflict(dealId, 'keep_latest');
+          return;
+        }
+        const request: StageUpdateRequest = Object.freeze({
+          operationId: idFactory(),
+          dealId,
+          targetStage: intendedStage,
+          expectedVersion: latest.version,
+          actorId: operation.actorId,
+        });
+        const item: BulkQueueItem = {
+          dealId,
+          request,
+          previousStage: isUndo
+            ? (record.undoPreviousStage ?? record.previousStage)
+            : latest.stage,
+          mode: isUndo ? 'bulk_undo' : 'bulk',
+        };
+        await runBulkQueue(
+          operation.id,
+          [item],
+          isUndo ? 'undoing' : 'resolving',
+        );
+      },
+
+      undoBulk: async () => {
+        const current = get();
+        const operation = current.bulkOperation;
+        if (
+          !operation ||
+          operation.phase !== 'complete' ||
+          operation.succeededIds.length === 0 ||
+          operation.undoInProgress
+        ) {
+          return;
+        }
+        const nextBatches = new Map(operation.batches);
+        const undoItems: BulkQueueItem[] = [];
+        const undoIds: string[] = [];
+        for (const dealId of operation.succeededIds) {
+          const record = getBulkRecord(operation, dealId);
+          const position = operation.recordPositions.get(dealId);
+          const deal = getCommittedDeal(current, dealId);
+          if (
+            !record ||
+            !position ||
+            !deal ||
+            record.committedVersion === undefined ||
+            !record.undoPreviousStage ||
+            record.undoStatus !== undefined ||
+            current.mutationStates.has(dealId)
+          ) {
+            continue;
+          }
+          const undoRequest: StageUpdateRequest = Object.freeze({
+            operationId: idFactory(),
+            dealId,
+            targetStage: record.undoPreviousStage,
+            expectedVersion: record.committedVersion,
+            actorId: operation.actorId,
+          });
+          const batch = [...(nextBatches.get(position.batchIndex) ?? [])];
+          batch[position.recordIndex] = {
+            ...record,
+            undoStatus: 'pending',
+            undoRequest,
+          };
+          nextBatches.set(position.batchIndex, batch);
+          undoIds.push(dealId);
+          undoItems.push({
+            dealId,
+            request: undoRequest,
+            previousStage: record.undoPreviousStage,
+            mode: 'bulk_undo',
+          });
+        }
+        if (undoItems.length === 0) return;
+        const undoCounts = emptyBulkCounts();
+        undoCounts.pending = undoItems.length;
+        set({
+          bulkOperation: {
+            ...operation,
+            batches: nextBatches,
+            undoCounts,
+            undoIds,
+            undoInProgress: true,
+          },
+        });
+        await runBulkQueue(operation.id, undoItems, 'undoing');
+        const completed = get().bulkOperation;
+        if (completed?.id === operation.id) {
+          set({
+            bulkOperation: { ...completed, undoInProgress: false },
+          });
+        }
+      },
+
+      retryBulkUndo: async () => {
+        const operation = get().bulkOperation;
+        if (!operation || operation.phase !== 'complete') return;
+        const items = operation.undoIds.flatMap((dealId) => {
+          const record = getBulkRecord(operation, dealId);
+          return record?.undoStatus === 'failed' && record.undoRequest
+            ? [
+                {
+                  dealId,
+                  request: record.undoRequest,
+                  previousStage: record.undoPreviousStage,
+                  mode: 'bulk_undo' as const,
+                },
+              ]
+            : [];
+        });
+        if (items.length === 0) return;
+        set({
+          bulkOperation: { ...operation, undoInProgress: true },
+        });
+        await runBulkQueue(operation.id, items, 'retrying_undo');
+        const completed = get().bulkOperation;
+        if (completed?.id === operation.id) {
+          set({
+            bulkOperation: { ...completed, undoInProgress: false },
+          });
+        }
+      },
+
+      skipBulkDeal: (dealId) => {
+        const current = get();
+        const operation = current.bulkOperation;
+        const record = operation && getBulkRecord(operation, dealId);
+        const mutation = current.mutationStates.get(dealId);
+        const metadata = current.operationMetadata.get(dealId);
+        const position = operation?.recordPositions.get(dealId);
+        if (
+          !operation ||
+          operation.phase !== 'complete' ||
+          !record ||
+          !position ||
+          mutation?.status !== 'failed' ||
+          (metadata?.mode !== 'bulk' && metadata?.mode !== 'bulk_undo')
+        ) {
+          return;
+        }
+        const isUndo = metadata.mode === 'bulk_undo';
+        const status = isUndo ? (record.undoStatus ?? 'failed') : record.status;
+        const batches = new Map(operation.batches);
+        const nextBatch = [
+          ...(operation.batches.get(position.batchIndex) ?? []),
+        ];
+        nextBatch[position.recordIndex] = {
+          ...record,
+          reason: 'Skipped by the user.',
+          ...(isUndo ? { undoStatus: 'skipped' } : { status: 'skipped' }),
+        };
+        batches.set(position.batchIndex, nextBatch);
+        const pendingIntentions = new Map(current.pendingIntentions);
+        pendingIntentions.delete(dealId);
+        const mutationStates = new Map(current.mutationStates);
+        mutationStates.delete(dealId);
+        const operationMetadata = new Map(current.operationMetadata);
+        operationMetadata.delete(dealId);
+        set({
+          bulkOperation: {
+            ...operation,
+            batches,
+            counts: isUndo
+              ? operation.counts
+              : moveBulkCount(operation.counts, status, 'skipped'),
+            undoCounts: isUndo
+              ? moveBulkCount(operation.undoCounts, status, 'skipped')
+              : operation.undoCounts,
+            failedIds: isUndo
+              ? operation.failedIds
+              : operation.failedIds.filter((id) => id !== dealId),
+            undoIds: isUndo
+              ? operation.undoIds.filter((id) => id !== dealId)
+              : operation.undoIds,
+          },
+          pendingIntentions,
+          mutationStates,
+          operationMetadata,
+        });
+      },
+
+      dismissBulk: () => {
+        const operation = get().bulkOperation;
+        if (
+          !operation ||
+          operation.phase !== 'complete' ||
+          operation.counts.failed > 0 ||
+          operation.counts.conflict > 0 ||
+          operation.undoCounts.failed > 0 ||
+          operation.undoCounts.conflict > 0 ||
+          operation.undoInProgress
+        ) {
+          return;
+        }
+        set({ bulkOperation: null, bulkLockedIds: new Set() });
       },
     };
   });

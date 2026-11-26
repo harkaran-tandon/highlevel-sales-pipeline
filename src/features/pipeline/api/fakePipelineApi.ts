@@ -5,6 +5,7 @@ import {
   DEFAULT_NETWORK_SETTINGS,
   validateNetworkSettings,
 } from './simulationSettings';
+import { MAX_STAGE_UPDATE_BATCH_SIZE } from './apiTypes';
 import type {
   DealChangedEvent,
   InvalidRequestReason,
@@ -233,6 +234,216 @@ export class FakePipelineApi {
     };
     void pending.then(clearPending, clearPending);
     return pending;
+  }
+
+  updateDealStages(
+    requests: readonly StageUpdateRequest[],
+  ): Promise<StageUpdateResult[]> {
+    if (requests.length > MAX_STAGE_UPDATE_BATCH_SIZE) {
+      return Promise.reject(
+        new RangeError(
+          `A stage-update batch cannot exceed ${MAX_STAGE_UPDATE_BATCH_SIZE} records.`,
+        ),
+      );
+    }
+
+    const snapshots = requests.map((request) => ({ ...request }));
+    const results: Array<Promise<StageUpdateResult> | undefined> = Array(
+      snapshots.length,
+    );
+    const fresh: Array<{
+      index: number;
+      request: StageUpdateRequest;
+      operation: OperationRecord;
+      resolve: (result: StageUpdateResult) => void;
+    }> = [];
+    const seenInBatch = new Set<string>();
+
+    for (const [index, request] of snapshots.entries()) {
+      const invalidReason = this.validateRequest(request);
+      if (invalidReason) {
+        results[index] = Promise.resolve(
+          this.invalidResult(request, invalidReason),
+        );
+        continue;
+      }
+
+      const fingerprint = payloadFingerprint(request);
+      const remembered = this.operations.get(request.operationId);
+      if (remembered) {
+        this.touchOperation(request.operationId, remembered);
+        if (remembered.fingerprint !== fingerprint) {
+          results[index] = Promise.resolve(
+            this.invalidResult(request, 'operation_id_reused'),
+          );
+        } else if (remembered.successfulResult) {
+          results[index] = Promise.resolve(
+            this.cloneSuccess(remembered.successfulResult),
+          );
+        } else if (remembered.pending) {
+          results[index] = remembered.pending;
+        }
+      }
+
+      if (results[index]) continue;
+      if (seenInBatch.has(request.operationId)) {
+        const duplicate = fresh.find(
+          (entry) => entry.request.operationId === request.operationId,
+        );
+        if (duplicate)
+          results[index] = this.operations.get(request.operationId)?.pending;
+        continue;
+      }
+
+      seenInBatch.add(request.operationId);
+      const operation = remembered ?? { fingerprint };
+      this.operations.set(request.operationId, operation);
+      let resolve!: (result: StageUpdateResult) => void;
+      const pending = new Promise<StageUpdateResult>((resolvePromise) => {
+        resolve = resolvePromise;
+      });
+      operation.pending = pending;
+      results[index] = pending;
+      fresh.push({ index, request, operation, resolve });
+    }
+
+    if (fresh.length === 0) {
+      return Promise.all(
+        results.map(
+          (result) =>
+            result ??
+            Promise.resolve(
+              this.invalidResult(
+                snapshots[0] ?? {
+                  operationId: '',
+                  dealId: '',
+                  targetStage: 'new_lead',
+                  expectedVersion: 0,
+                  actorId: '',
+                },
+                'missing_operation_id',
+              ),
+            ),
+        ),
+      );
+    }
+
+    if (this.networkSettings.offline) {
+      for (const entry of fresh) {
+        entry.resolve(this.networkFailure(entry.request, 'offline'));
+        delete entry.operation.pending;
+      }
+      this.pruneOperations();
+      return Promise.all(results as Promise<StageUpdateResult>[]);
+    }
+
+    const settingsAtStart = { ...this.networkSettings };
+    const offlineEpochAtStart = this.offlineEpoch;
+    const deterministicFailureIndex = this.failNextSaveArmed ? 0 : -1;
+    const deterministicConflictIndex =
+      deterministicFailureIndex === -1 && this.conflictNextSaveArmed ? 0 : -1;
+    if (deterministicFailureIndex !== -1) this.failNextSaveArmed = false;
+    if (deterministicConflictIndex !== -1) this.conflictNextSaveArmed = false;
+    if (deterministicFailureIndex !== -1 || deterministicConflictIndex !== -1) {
+      this.emitControlsChanged();
+    }
+
+    const batchWork = async () => {
+      const latencyRange =
+        settingsAtStart.maximumLatencyMs - settingsAtStart.minimumLatencyMs;
+      let latency = settingsAtStart.minimumLatencyMs;
+      try {
+        latency += Math.floor(this.sampleRandom() * (latencyRange + 1));
+        await this.sleep(latency);
+      } catch {
+        for (const entry of fresh) {
+          entry.resolve(
+            this.networkFailure(entry.request, 'simulated_failure'),
+          );
+        }
+        return;
+      }
+
+      for (const [freshIndex, entry] of fresh.entries()) {
+        let result: StageUpdateResult;
+        try {
+          if (
+            this.networkSettings.offline ||
+            this.offlineEpoch !== offlineEpochAtStart
+          ) {
+            result = this.networkFailure(
+              entry.request,
+              'offline_during_request',
+            );
+          } else if (freshIndex === deterministicFailureIndex) {
+            result = this.networkFailure(entry.request, 'simulated_failure');
+          } else {
+            const forceConflict = freshIndex === deterministicConflictIndex;
+            if (
+              !forceConflict &&
+              this.sampleRandom() < settingsAtStart.failureProbability
+            ) {
+              result = this.networkFailure(entry.request, 'random_failure');
+            } else {
+              if (forceConflict) {
+                this.simulateTeammateUpdate(entry.request.dealId);
+              }
+              const latest = this.records.get(entry.request.dealId);
+              if (!latest) {
+                result = this.invalidResult(entry.request, 'unknown_deal');
+              } else if (latest.version !== entry.request.expectedVersion) {
+                result = {
+                  type: 'conflict',
+                  operationId: entry.request.operationId,
+                  dealId: entry.request.dealId,
+                  latestDeal: cloneDeal(latest),
+                  expectedVersion: entry.request.expectedVersion,
+                  actualVersion: latest.version,
+                };
+              } else if (latest.stage === entry.request.targetStage) {
+                result = {
+                  type: 'success',
+                  operationId: entry.request.operationId,
+                  deal: cloneDeal(latest),
+                  changed: false,
+                };
+              } else {
+                const committed = this.commitStageChange(
+                  latest,
+                  entry.request.targetStage,
+                  entry.request.actorId,
+                  'local-user',
+                  entry.request.operationId,
+                );
+                result = {
+                  type: 'success',
+                  operationId: entry.request.operationId,
+                  deal: cloneDeal(committed.deal),
+                  changed: true,
+                };
+              }
+            }
+          }
+        } catch (error) {
+          this.reportListenerError(error);
+          result = this.networkFailure(entry.request, 'simulated_failure');
+        }
+
+        if (result.type === 'success') {
+          entry.operation.successfulResult = this.cloneSuccess(result);
+        }
+        entry.resolve(result);
+      }
+    };
+
+    void batchWork().finally(() => {
+      for (const entry of fresh) {
+        delete entry.operation.pending;
+      }
+      this.pruneOperations();
+    });
+    this.pruneOperations();
+    return Promise.all(results as Promise<StageUpdateResult>[]);
   }
 
   simulateTeammateUpdate(dealId?: string): TeammateUpdate {

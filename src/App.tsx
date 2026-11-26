@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { useSyncExternalStore } from 'react';
+import { useStore } from 'zustand';
 import {
   Activity,
   CircleHelp,
@@ -13,12 +15,27 @@ import { OWNERS } from '@/features/pipeline/data/owners';
 import { CURRENT_USER_ID } from '@/features/pipeline/constants';
 import SimulatorPanel from '@/features/pipeline/components/SimulatorPanel';
 import { pipelineSimulator } from '@/features/pipeline/api/pipelineSimulation';
+import { pipelineStore } from '@/features/pipeline/state/pipelineStore';
 
 const currentUser = OWNERS.find((owner) => owner.id === CURRENT_USER_ID);
 
 export default function App() {
   const [simulatorOpen, setSimulatorOpen] = useState(false);
   const simulatorButtonRef = useRef<HTMLButtonElement>(null);
+  const connectionStatus = useStore(
+    pipelineStore,
+    (state) => state.connectionStatus,
+  );
+  const lastSynchronizedAt = useStore(
+    pipelineStore,
+    (state) => state.lastSynchronizedAt,
+  );
+  const syncError = useStore(pipelineStore, (state) => state.syncError);
+  const simulatorSnapshot = useSyncExternalStore(
+    pipelineSimulator.subscribe,
+    pipelineSimulator.getSnapshot,
+    pipelineSimulator.getSnapshot,
+  );
 
   function closeSimulator() {
     setSimulatorOpen(false);
@@ -29,8 +46,21 @@ export default function App() {
 
   useEffect(() => {
     pipelineSimulator.start();
-    return () => pipelineSimulator.stop();
+    pipelineStore.getState().connect();
+    return () => {
+      pipelineSimulator.stop();
+      pipelineStore.getState().disconnect();
+    };
   }, []);
+
+  const collaborationStatus =
+    connectionStatus === 'offline'
+      ? 'Offline · showing last known data'
+      : connectionStatus === 'resynchronizing'
+        ? 'Resynchronizing simulated data'
+        : connectionStatus === 'error'
+          ? 'Synchronization needs attention'
+          : `Live updates · simulated${simulatorSnapshot.automaticTeammateActivityEnabled ? '' : ' · teammate activity paused'}`;
 
   return (
     <div className="app-shell">
@@ -46,12 +76,31 @@ export default function App() {
 
         <div className="header-actions">
           <span
-            className="collaboration-status"
-            title="Stage saves use the in-memory API. Teammate updates sync into the workspace only when a save detects a conflict."
+            aria-live="polite"
+            aria-atomic="true"
+            className={`collaboration-status collaboration-status-${connectionStatus}${!simulatorSnapshot.automaticTeammateActivityEnabled ? ' is-teammate-paused' : ''}`}
+            title={
+              syncError ??
+              (lastSynchronizedAt === null
+                ? 'In-app teammate simulation; not a production collaboration service.'
+                : `In-app simulation · last synchronized ${new Intl.DateTimeFormat(
+                    undefined,
+                    { dateStyle: 'medium', timeStyle: 'short' },
+                  ).format(lastSynchronizedAt)}`)
+            }
           >
             <Activity size={14} aria-hidden="true" />
             <span className="status-indicator" />
-            API saves · sync pending
+            {collaborationStatus}
+            {connectionStatus === 'error' && (
+              <button
+                className="sync-retry-button"
+                type="button"
+                onClick={() => void pipelineStore.getState().resynchronize()}
+              >
+                Retry sync
+              </button>
+            )}
           </span>
           <button
             className="button button-secondary header-button"

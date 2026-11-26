@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
@@ -20,11 +21,13 @@ import {
   CircleUserRound,
   Clock3,
   DollarSign,
+  RotateCcw,
   Search,
   SlidersHorizontal,
   X,
 } from 'lucide-react';
 import { CURRENT_USER_ID, DEAL_STAGES } from './constants';
+import { pipelineSimulator } from './api/pipelineSimulation';
 import { INITIAL_REFERENCE_TIMESTAMP } from './data/initialDeals';
 import { OWNERS } from './data/owners';
 import {
@@ -46,19 +49,22 @@ import {
 } from './utils/formatters';
 import { sortDeals, type DealSortOrder } from './utils/dealSorting';
 import { calculatePipelineMetrics } from './utils/pipelineMetrics';
-import {
-  getDealSelectionSummary,
-  toggleDealSelection,
-  toggleMatchingDealSelection,
-} from './utils/dealSelection';
+import { toggleDealSelection } from './utils/dealSelection';
 import type { Deal, DealStage, Owner } from './types';
-import { getCommittedDeals, pipelineStore } from './state/pipelineStore';
+import {
+  getCommittedDeal,
+  getCommittedDeals,
+  pipelineStore,
+} from './state/pipelineStore';
 import {
   DealSaveStatus,
   DealStageControl,
 } from './components/DealStageControl';
 import MutationReviewDialog from './components/MutationReviewDialog';
 import RecentStageActions from './components/RecentStageActions';
+import BulkConfirmationDialog from './components/BulkConfirmationDialog';
+import BulkOperationPanel from './components/BulkOperationPanel';
+import { LARGE_BULK_CONFIRMATION_THRESHOLD } from './state/pipelineStore';
 
 const ROW_HEIGHT = 56;
 const ROW_OVERSCAN = 8;
@@ -232,10 +238,24 @@ function PipelineOverview({
 function BulkActionBar({
   count,
   matchingCount,
+  selectedInViewCount,
+  outOfViewCount,
+  visibleSelectedCount,
+  targetStage,
+  operationActive,
+  onTargetChange,
+  onMove,
   onClear,
 }: {
   count: number;
   matchingCount: number;
+  selectedInViewCount: number;
+  outOfViewCount: number;
+  visibleSelectedCount: number;
+  targetStage: DealStage | '';
+  operationActive: boolean;
+  onTargetChange: (stage: DealStage | '') => void;
+  onMove: () => void;
   onClear: () => void;
 }) {
   if (count === 0) return null;
@@ -251,13 +271,25 @@ function BulkActionBar({
           <Check size={14} aria-hidden="true" />
         </span>
         <strong>
-          {count === matchingCount
-            ? `${count.toLocaleString()} matching deals selected`
+          {selectedInViewCount === matchingCount && outOfViewCount === 0
+            ? `${count.toLocaleString()} displayed deals selected`
             : `${count.toLocaleString()} selected`}
         </strong>
-        {count !== matchingCount && (
+        {selectedInViewCount < matchingCount && (
           <span className="bulk-scope">
-            of {matchingCount.toLocaleString()} matching deals
+            {selectedInViewCount.toLocaleString()} of{' '}
+            {matchingCount.toLocaleString()} displayed
+          </span>
+        )}
+        {outOfViewCount > 0 && (
+          <span className="bulk-scope">
+            {outOfViewCount.toLocaleString()} selected outside this view
+          </span>
+        )}
+        {count - outOfViewCount > visibleSelectedCount && (
+          <span className="bulk-scope">
+            {(count - visibleSelectedCount - outOfViewCount).toLocaleString()}{' '}
+            selected outside this viewport
           </span>
         )}
         <button className="text-button" type="button" onClick={onClear}>
@@ -268,10 +300,14 @@ function BulkActionBar({
         <label className="sr-only" htmlFor="bulk-stage">
           Destination stage
         </label>
-        <select id="bulk-stage" disabled defaultValue="">
-          <option value="" disabled>
-            Move to stage
-          </option>
+        <select
+          id="bulk-stage"
+          value={targetStage}
+          onChange={(event) =>
+            onTargetChange(event.target.value as DealStage | '')
+          }
+        >
+          <option value="">Move to stage</option>
           {DEAL_STAGES.map((stage) => (
             <option key={stage.id} value={stage.id}>
               {stage.label}
@@ -281,12 +317,21 @@ function BulkActionBar({
         <button
           className="button button-primary bulk-move-button"
           type="button"
-          disabled
-          title="Bulk execution is not implemented yet"
+          disabled={!targetStage || operationActive}
+          title={
+            operationActive
+              ? 'Finish or dismiss the current bulk operation before starting another.'
+              : !targetStage
+                ? 'Choose a destination stage.'
+                : undefined
+          }
+          onClick={onMove}
         >
-          Move deals
+          Move {count.toLocaleString()} {count === 1 ? 'deal' : 'deals'}
         </button>
-        <span className="preview-label">Unavailable</span>
+        {operationActive && (
+          <span className="preview-label">Operation in progress</span>
+        )}
       </div>
     </div>
   );
@@ -314,13 +359,45 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
     const [selectedIds, setSelectedIds] = useState<Set<string>>(
       () => new Set(),
     );
+    const [displaySnapshot, setDisplaySnapshot] = useState<{
+      queryKey: string;
+      orderRevision: number;
+      dealIds: readonly string[];
+    }>();
     const [reviewedDealId, setReviewedDealId] = useState<string>();
+    const [bulkTargetStage, setBulkTargetStage] = useState<DealStage | ''>('');
+    const [bulkConfirmation, setBulkConfirmation] = useState<{
+      dealIds: readonly string[];
+      targetStage: DealStage;
+      changeCount: number;
+    }>();
     const tableScrollRef = useRef<HTMLDivElement>(null);
     const committedBuckets = useStore(
       pipelineStore,
       (state) => state.committedBuckets,
     );
     const committedDealIds = useStore(pipelineStore, (state) => state.dealIds);
+    const displayOrderRevision = useStore(
+      pipelineStore,
+      (state) => state.displayOrderRevision,
+    );
+    const teammateChanges = useStore(
+      pipelineStore,
+      (state) => state.teammateChanges,
+    );
+    const bulkOperation = useStore(
+      pipelineStore,
+      (state) => state.bulkOperation,
+    );
+    const connectionStatus = useStore(
+      pipelineStore,
+      (state) => state.connectionStatus,
+    );
+    const simulatorSnapshot = useSyncExternalStore(
+      pipelineSimulator.subscribe,
+      pipelineSimulator.getSnapshot,
+      pipelineSimulator.getSnapshot,
+    );
     const committedDeals = useMemo(
       () => getCommittedDeals({ committedBuckets, dealIds: committedDealIds }),
       [committedBuckets, committedDealIds],
@@ -332,8 +409,8 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
       [committedDeals],
     );
 
-    const matchingDeals = useMemo(() => {
-      const filtered = filterDeals(committedDeals, {
+    const filterOptions = useMemo(
+      () => ({
         view,
         currentUserId: CURRENT_USER_ID,
         referenceTimestamp: INITIAL_REFERENCE_TIMESTAMP,
@@ -342,12 +419,10 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
         ownerId: ownerFilter,
         followUp: followUpFilter,
         lastUpdated: updatedFilter,
-      });
-      return sortDeals(filtered, {
-        order: sortOrder,
-        referenceTimestamp: INITIAL_REFERENCE_TIMESTAMP,
-      });
-    }, [
+      }),
+      [view, search, stageFilter, ownerFilter, followUpFilter, updatedFilter],
+    );
+    const queryKey = JSON.stringify([
       view,
       search,
       stageFilter,
@@ -355,20 +430,125 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
       followUpFilter,
       updatedFilter,
       sortOrder,
-      committedDeals,
     ]);
+    const queryKeyRef = useRef(queryKey);
+    const orderRevisionRef = useRef(displayOrderRevision);
+    const matchingDeals = useMemo(
+      () => filterDeals(committedDeals, filterOptions),
+      [committedDeals, filterOptions],
+    );
+    const latestMatchingCount = matchingDeals.length;
+    const displayedDealIds = useMemo(() => {
+      if (
+        displaySnapshot?.queryKey === queryKey &&
+        displaySnapshot.orderRevision === displayOrderRevision
+      ) {
+        return displaySnapshot.dealIds;
+      }
+      return sortDeals(matchingDeals, {
+        order: sortOrder,
+        referenceTimestamp: INITIAL_REFERENCE_TIMESTAMP,
+      }).map((deal) => deal.id);
+    }, [
+      displaySnapshot,
+      queryKey,
+      displayOrderRevision,
+      matchingDeals,
+      sortOrder,
+    ]);
+    useEffect(() => {
+      if (
+        displaySnapshot?.queryKey === queryKey &&
+        displaySnapshot.orderRevision === displayOrderRevision
+      ) {
+        return;
+      }
+      setDisplaySnapshot({
+        queryKey,
+        orderRevision: displayOrderRevision,
+        dealIds: displayedDealIds,
+      });
+    }, [displaySnapshot, queryKey, displayOrderRevision, displayedDealIds]);
+    useEffect(() => {
+      if (queryKeyRef.current !== queryKey) {
+        queryKeyRef.current = queryKey;
+        pipelineStore.getState().clearTeammateChanges();
+      }
+    }, [queryKey]);
+    useEffect(() => {
+      if (orderRevisionRef.current !== displayOrderRevision) {
+        orderRevisionRef.current = displayOrderRevision;
+        pipelineStore.getState().clearTeammateChanges();
+      }
+    }, [displayOrderRevision]);
+    const displayedDeals = useMemo(
+      () =>
+        displayedDealIds.flatMap((dealId) => {
+          const deal = getCommittedDeal({ committedBuckets }, dealId);
+          return deal ? [deal] : [];
+        }),
+      [displayedDealIds, committedBuckets],
+    );
+    const pendingViewChangeCount = useMemo(() => {
+      let count = 0;
+      for (const change of teammateChanges.values()) {
+        const previouslyMatched =
+          filterDeals([change.previous], filterOptions).length > 0;
+        const currentlyMatched =
+          filterDeals([change.latest], filterOptions).length > 0;
+        if (previouslyMatched !== currentlyMatched) {
+          count += 1;
+          continue;
+        }
+        if (!currentlyMatched) continue;
+        const sortKeyChanged =
+          sortOrder === 'attention_priority'
+            ? change.previous.nextFollowUpAt !== change.latest.nextFollowUpAt ||
+              change.previous.value !== change.latest.value
+            : sortOrder === 'updated_desc' || sortOrder === 'updated_asc'
+              ? change.previous.updatedAt !== change.latest.updatedAt
+              : sortOrder === 'value_desc' || sortOrder === 'value_asc'
+                ? change.previous.value !== change.latest.value
+                : change.previous.company !== change.latest.company;
+        if (sortKeyChanged) count += 1;
+      }
+      return count;
+    }, [teammateChanges, filterOptions, sortOrder]);
+    const pendingScrollRestore = useRef<
+      | {
+          dealId: string | undefined;
+          fallbackIndex: number;
+          offsetWithinRow: number;
+        }
+      | undefined
+    >(undefined);
     const virtualizer = useVirtualizer({
-      count: matchingDeals.length,
+      count: displayedDeals.length,
       getScrollElement: () => tableScrollRef.current,
       estimateSize: () => ROW_HEIGHT,
-      getItemKey: (index) => matchingDeals[index].id,
+      getItemKey: (index) => displayedDeals[index].id,
       overscan: ROW_OVERSCAN,
     });
     const virtualRows = virtualizer.getVirtualItems();
-    const selectionSummary = getDealSelectionSummary(
-      selectedIds,
-      matchingDeals.length,
+    const selectedInViewCount = displayedDeals.reduce(
+      (count, deal) => count + (selectedIds.has(deal.id) ? 1 : 0),
+      0,
     );
+    const selectionSummary = {
+      selectedCount: selectedIds.size,
+      allMatchingSelected:
+        displayedDeals.length > 0 &&
+        selectedInViewCount === displayedDeals.length,
+      partiallySelected:
+        selectedInViewCount > 0 && selectedInViewCount < displayedDeals.length,
+    };
+    const displayedIdSet = useMemo(
+      () => new Set(displayedDealIds),
+      [displayedDealIds],
+    );
+    const outOfViewSelectedCount = [...selectedIds].filter(
+      (dealId) => !displayedIdSet.has(dealId),
+    ).length;
     const scrollElement = tableScrollRef.current;
     const scrollTop = scrollElement?.scrollTop ?? 0;
     const viewportBottom = scrollTop + (scrollElement?.clientHeight ?? 0);
@@ -381,9 +561,14 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
       firstVisibleIndex === undefined ? 0 : firstVisibleIndex + 1;
     const visibleEnd =
       lastVisibleIndex === undefined ? 0 : lastVisibleIndex + 1;
+    const visibleSelectedCount = visibleVirtualRows.reduce(
+      (count, row) =>
+        count + (selectedIds.has(displayedDeals[row.index]?.id) ? 1 : 0),
+      0,
+    );
 
     useEffect(() => {
-      virtualizer.scrollToOffset(0);
+      tableScrollRef.current?.scrollTo({ top: 0 });
     }, [
       view,
       search,
@@ -392,23 +577,40 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
       followUpFilter,
       updatedFilter,
       sortOrder,
-      virtualizer,
     ]);
+    useEffect(() => {
+      const restore = pendingScrollRestore.current;
+      if (!restore || displayedDeals.length === 0) return;
+      const index = restore.dealId
+        ? displayedDeals.findIndex((deal) => deal.id === restore.dealId)
+        : -1;
+      const targetIndex =
+        index >= 0
+          ? index
+          : Math.min(restore.fallbackIndex, displayedDeals.length - 1);
+      const frame = requestAnimationFrame(() => {
+        virtualizer.scrollToOffset(
+          targetIndex * ROW_HEIGHT + restore.offsetWithinRow,
+        );
+        pendingScrollRestore.current = undefined;
+      });
+      return () => cancelAnimationFrame(frame);
+    }, [displayedDeals, virtualizer]);
 
     useImperativeHandle(
       ref,
       () => ({
         scrollToIndex: (index) => {
-          if (index >= 0 && index < matchingDeals.length) {
+          if (index >= 0 && index < displayedDeals.length) {
             virtualizer.scrollToIndex(index, { align: 'auto' });
           }
         },
         scrollToDealId: (dealId) => {
-          const index = matchingDeals.findIndex((deal) => deal.id === dealId);
+          const index = displayedDeals.findIndex((deal) => deal.id === dealId);
           if (index >= 0) virtualizer.scrollToIndex(index, { align: 'auto' });
         },
       }),
-      [matchingDeals, virtualizer],
+      [displayedDeals, virtualizer],
     );
 
     const hasFilters =
@@ -473,9 +675,42 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
     }
 
     function toggleMatchingDeals() {
-      setSelectedIds((current) =>
-        toggleMatchingDealSelection(current, matchingDeals),
+      const allDisplayedSelected =
+        displayedDeals.length > 0 &&
+        displayedDeals.every((deal) => selectedIds.has(deal.id));
+      setSelectedIds((current) => {
+        const next = new Set(current);
+        for (const deal of displayedDeals) {
+          if (allDisplayedSelected) next.delete(deal.id);
+          else next.add(deal.id);
+        }
+        return next;
+      });
+    }
+
+    function refreshView() {
+      const scrollTop = tableScrollRef.current?.scrollTop ?? 0;
+      const anchorRow = virtualizer
+        .getVirtualItems()
+        .find((row) => row.start <= scrollTop && row.end > scrollTop);
+      const fallbackIndex = Math.min(
+        Math.floor(scrollTop / ROW_HEIGHT),
+        Math.max(0, displayedDeals.length - 1),
       );
+      pendingScrollRestore.current = {
+        dealId: displayedDeals[anchorRow?.index ?? fallbackIndex]?.id,
+        fallbackIndex,
+        offsetWithinRow: anchorRow ? scrollTop - anchorRow.start : 0,
+      };
+      setDisplaySnapshot({
+        queryKey,
+        orderRevision: displayOrderRevision,
+        dealIds: sortDeals(matchingDeals, {
+          order: sortOrder,
+          referenceTimestamp: INITIAL_REFERENCE_TIMESTAMP,
+        }).map((deal) => deal.id),
+      });
+      pipelineStore.getState().clearTeammateChanges();
     }
 
     function handleOwnerChange(ownerId: string) {
@@ -484,6 +719,43 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
         selectView('all_deals');
       }
       setOwnerFilter(ownerId);
+    }
+
+    function requestBulkMove() {
+      if (!bulkTargetStage || selectedIds.size === 0 || bulkOperation) return;
+      const state = pipelineStore.getState();
+      const request = {
+        dealIds: Object.freeze([...selectedIds]),
+        targetStage: bulkTargetStage,
+        changeCount: [...selectedIds].reduce((count, dealId) => {
+          const deal = getCommittedDeal(state, dealId);
+          return deal &&
+            deal.stage !== bulkTargetStage &&
+            !state.mutationStates.has(dealId)
+            ? count + 1
+            : count;
+        }, 0),
+      };
+      if (
+        (bulkTargetStage === 'lost' && request.changeCount > 0) ||
+        request.dealIds.length >= LARGE_BULK_CONFIRMATION_THRESHOLD
+      ) {
+        setBulkConfirmation(request);
+        return;
+      }
+      void pipelineStore
+        .getState()
+        .startBulk(request.dealIds, request.targetStage);
+      setSelectedIds(new Set());
+    }
+
+    function confirmBulkMove() {
+      if (!bulkConfirmation) return;
+      void pipelineStore
+        .getState()
+        .startBulk(bulkConfirmation.dealIds, bulkConfirmation.targetStage);
+      setBulkConfirmation(undefined);
+      setSelectedIds(new Set());
     }
 
     return (
@@ -564,11 +836,40 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
             </div>
             <div className="workspace-status-note">
               <span className="sample-indicator" />
-              Sample data · API saves enabled · teammate sync pending
+              Illustrative data ·{' '}
+              {connectionStatus === 'offline'
+                ? 'offline · showing last known data'
+                : connectionStatus === 'resynchronizing'
+                  ? 'resynchronizing simulated data'
+                  : connectionStatus === 'error'
+                    ? 'synchronization needs attention'
+                    : `in-app updates${simulatorSnapshot.automaticTeammateActivityEnabled ? '' : ' · teammate activity paused'}`}
             </div>
           </div>
 
           <RecentStageActions onReview={setReviewedDealId} />
+          <BulkOperationPanel />
+          {pendingViewChangeCount > 0 && (
+            <div className="pending-view-banner" role="region">
+              <p>
+                {pendingViewChangeCount.toLocaleString()}{' '}
+                {pendingViewChangeCount === 1
+                  ? 'teammate update may affect'
+                  : 'teammate updates may affect'}{' '}
+                row order or filter membership. Showing the current result
+                snapshot; latest matching count:{' '}
+                {latestMatchingCount.toLocaleString()}.
+              </p>
+              <button
+                className="button button-secondary"
+                type="button"
+                onClick={refreshView}
+              >
+                <RotateCcw size={14} aria-hidden="true" />
+                Refresh View
+              </button>
+            </div>
+          )}
 
           <div className="filter-toolbar">
             <label className={`search-field${search ? ' is-filtered' : ''}`}>
@@ -697,14 +998,16 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
             )}
           </div>
 
-          <div className="table-meta-row" aria-live="polite">
+          <div className="table-meta-row">
             <p>
-              <strong>{matchingDeals.length.toLocaleString()}</strong>{' '}
-              {matchingDeals.length === 1 ? 'deal' : 'deals'}
+              <strong>{displayedDeals.length.toLocaleString()}</strong>{' '}
+              {displayedDeals.length === 1 ? 'deal' : 'deals'} in current view
               <span className="meta-divider">·</span>
               {view === 'needs_attention'
                 ? `My open deals due or overdue · ${OWNERS[0].name}`
                 : VIEWS.find((item) => item.id === view)?.label}
+              {pendingViewChangeCount > 0 &&
+                ` · Latest matches ${latestMatchingCount.toLocaleString()}`}
             </p>
             <span
               className="table-help"
@@ -717,17 +1020,24 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
 
           <BulkActionBar
             count={selectedIds.size}
-            matchingCount={matchingDeals.length}
+            matchingCount={displayedDeals.length}
+            selectedInViewCount={selectedInViewCount}
+            outOfViewCount={outOfViewSelectedCount}
+            visibleSelectedCount={visibleSelectedCount}
+            targetStage={bulkTargetStage}
+            operationActive={bulkOperation !== null}
+            onTargetChange={setBulkTargetStage}
+            onMove={requestBulkMove}
             onClear={() => setSelectedIds(new Set())}
           />
 
           <div className="table-scroll-region" ref={tableScrollRef}>
-            {matchingDeals.length === 0 ? (
+            {displayedDeals.length === 0 ? (
               <EmptyState />
             ) : (
               <table
                 aria-colcount={8}
-                aria-rowcount={matchingDeals.length + 1}
+                aria-rowcount={displayedDeals.length + 1}
                 className="deal-table"
                 role="table"
               >
@@ -751,7 +1061,11 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
                             ? 'mixed'
                             : selectionSummary.allMatchingSelected
                         }
-                        aria-label={`Select all ${matchingDeals.length.toLocaleString()} matching deals`}
+                        aria-label={
+                          pendingViewChangeCount > 0
+                            ? `Select all ${displayedDeals.length.toLocaleString()} deals in the displayed result snapshot`
+                            : `Select all ${displayedDeals.length.toLocaleString()} matching deals`
+                        }
                         checked={selectionSummary.allMatchingSelected}
                         onChange={toggleMatchingDeals}
                       />
@@ -788,7 +1102,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
                   style={{ height: `${virtualizer.getTotalSize()}px` }}
                 >
                   {virtualRows.map((virtualRow) => {
-                    const deal = matchingDeals[virtualRow.index];
+                    const deal = displayedDeals[virtualRow.index];
                     const owner = getOwner(deal.ownerId);
                     return (
                       <tr
@@ -800,6 +1114,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
                         ref={virtualizer.measureElement}
                         role="row"
                         data-index={virtualRow.index}
+                        data-deal-id={deal.id}
                         style={{
                           height: `${virtualRow.size}px`,
                           transform: `translateY(${virtualRow.start}px)`,
@@ -875,17 +1190,26 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
           </div>
 
           <div className="workspace-footer">
-            {matchingDeals.length === 0
-              ? '0 matching deals'
-              : `Showing ${visibleStart.toLocaleString()}–${visibleEnd.toLocaleString()} of ${matchingDeals.length.toLocaleString()} ${hasFilters || view !== 'all_deals' ? 'matching deals' : 'deals'}.`}
+            {displayedDeals.length === 0
+              ? '0 deals in the current result snapshot'
+              : `Showing ${visibleStart.toLocaleString()}–${visibleEnd.toLocaleString()} of ${displayedDeals.length.toLocaleString()} deals in the current view.`}
             <span className="footer-separator">·</span>
-            In-memory API saves · teammate changes sync on conflict only.
+            In-app simulated collaboration
           </div>
         </section>
         {reviewedDealId && (
           <MutationReviewDialog
             dealId={reviewedDealId}
             onClose={() => setReviewedDealId(undefined)}
+          />
+        )}
+        {bulkConfirmation && (
+          <BulkConfirmationDialog
+            selectedCount={bulkConfirmation.dealIds.length}
+            changeCount={bulkConfirmation.changeCount}
+            targetStage={bulkConfirmation.targetStage}
+            onCancel={() => setBulkConfirmation(undefined)}
+            onConfirm={confirmBulkMove}
           />
         )}
       </>

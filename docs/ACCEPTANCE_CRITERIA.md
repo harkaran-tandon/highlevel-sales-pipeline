@@ -54,16 +54,16 @@ Items remain unchecked until the complete behavior is implemented and validated.
 - [x] Emit safe typed change events after commits only; isolate listeners and support unsubscribe.
 - [x] Implement teammate server updates with valid teammate actors, version increments, event delivery, configurable automatic interval, manual trigger, and timer cleanup.
 - [x] Provide adjustable network, teammate, deterministic failure/conflict, and reset controls in an accessible Simulator dialog.
-- [x] Explain that individual save results update the workspace, teammate-only changes are not continuously reconciled, and refresh resets server state.
-- [x] Reconcile individual save results and conflict snapshots into the workspace and reflect actual save states; continuous teammate-event reconciliation remains unimplemented.
-- [x] Add user-facing single-deal stage changes, Retry, Undo, and explicit conflict resolution. Bulk mutations remain unimplemented.
+- [x] Explain that in-app simulated teammate changes synchronize while online, offline changes reconcile on reconnect, and a page refresh resets simulated server state.
+- [x] Reconcile individual save results, conflict snapshots, and subscribed teammate events with version-aware merges; preserve pending intentions and mutation state during reconciliation.
+- [x] Add user-facing single-deal stage changes, Retry, Undo, and explicit conflict resolution.
 
 ## Performance
 
-- [ ] Load and operate on 50,000 deals, including stages with 10,000 deals.
+- [x] Load and operate on 50,000 deals, including stages with 10,000 deals.
 - [ ] Virtualize large result sets rather than rendering all rows.
-- [ ] Keep scrolling, search, filtering, sorting, and selection responsive.
-- [ ] Run bulk operations in bounded work without blocking interaction or creating an unbounded number of requests/timers.
+- [x] Keep scrolling, search, filtering, sorting, and selection responsive.
+- [x] Run bulk operations in bounded work without blocking interaction or creating an unbounded number of requests/timers.
 
 ## Single-deal mutations
 
@@ -77,22 +77,22 @@ Items remain unchecked until the complete behavior is implemented and validated.
 
 ## Bulk mutations
 
-- [ ] Select individual and multiple deals, including records across pages or virtualized windows.
-- [ ] Select all records matching active filters and communicate the selection scope and count.
-- [ ] Snapshot selected IDs before an operation and keep selection stable during background changes.
-- [ ] Show non-blocking progress.
-- [ ] Preserve successful changes when other records fail and report accurate totals.
-- [ ] Retry failed records only and report conflicts separately.
-- [ ] Offer safe Undo for successfully updated records.
-- [ ] Guard against accidental large destructive stage changes.
+- [x] Select individual and multiple deals, including records across pages or virtualized windows.
+- [x] Select all records matching active filters and communicate the selection scope and count.
+- [x] Snapshot selected IDs before an operation and keep selection stable during background changes.
+- [x] Show non-blocking progress.
+- [x] Preserve successful changes when other records fail and report accurate totals.
+- [x] Retry failed records only and report conflicts separately.
+- [x] Offer safe Undo for successfully updated records.
+- [x] Guard against accidental large destructive stage changes.
 
 ## Collaboration and simulation
 
-- [ ] Reflect simulated teammate updates promptly without unexpectedly changing focus, selection, or scroll position.
-- [ ] Avoid disruptive background row reordering and allow users to refresh pending ordering or membership changes.
-- [ ] Detect version conflicts and prevent silent overwrites.
-- [ ] Show both the latest committed value and the user's intended value for a conflict.
-- [ ] Let users explicitly keep the latest value or reapply their intention.
+- [x] Reflect simulated teammate updates promptly without unexpectedly changing the current displayed row order or ID-based selection.
+- [x] Avoid disruptive background row reordering; disclose latest matching counts and let users refresh pending ordering or membership while restoring the visible row anchor.
+- [x] Detect version conflicts and prevent silent overwrites.
+- [x] Show both the latest committed value and the user's intended value for a conflict.
+- [x] Let users explicitly keep the latest value or reapply their intention.
 - [x] Provide adjustable latency, failure probability, teammate-update toggle/frequency, offline simulation, practical deterministic triggers, and reset controls.
 - [x] Default to 300–1500 ms latency, 10% save failure probability, and enabled teammate simulation at a configurable 5-second interval; the simulated current user is one of the 20 owners.
 
@@ -107,7 +107,7 @@ Items remain unchecked until the complete behavior is implemented and validated.
 
 - [x] Handle offline scenarios, network failures, and recovery without showing unsaved changes as saved.
 - [ ] Provide meaningful loading, empty, and error states.
-- [x] Add automated tests for prioritization, filtering, mutation outcomes, retries, Undo, stale responses, and independent concurrent saves. Partial bulk results and keyboard-critical workflows remain unimplemented.
+- [x] Add automated tests for prioritization, filtering, mutation outcomes, retries, Undo, stale responses, independent concurrent saves, partial bulk results, and bounded 50,000-record bulk operations. Keyboard-critical workflows remain unimplemented.
 - [x] Clean up timers and subscriptions when their owners unmount or simulations stop.
 - [x] Document material trade-offs, assumptions, and limitations honestly.
 

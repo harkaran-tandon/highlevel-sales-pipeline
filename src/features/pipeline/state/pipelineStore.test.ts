@@ -506,4 +506,376 @@ describe('pipeline mutation store', () => {
       'OP-STORE-2',
     ]);
   });
+
+  it('snapshots selected IDs and skips no-op or locally blocked records', async () => {
+    const api = createApi([
+      makeDeal(),
+      makeDeal({ id: 'OP-STORE-2', stage: 'contacted' }),
+      makeDeal({ id: 'OP-STORE-3' }),
+    ]);
+    api.armFailNextSave();
+    const store = createPipelineStore(api, {
+      createOperationId: createIdFactory(),
+    });
+    await store.getState().saveStage('OP-STORE-3', 'won');
+    const selected = ['OP-STORE-1', 'OP-STORE-2', 'OP-STORE-3'];
+    const run = store.getState().startBulk(selected, 'contacted');
+    selected.pop();
+    await run;
+
+    const operation = store.getState().bulkOperation;
+    expect(operation?.total).toBe(3);
+    expect(operation?.counts.succeeded).toBe(1);
+    expect(operation?.counts.skipped).toBe(2);
+    expect(getCommittedDeal(store.getState(), 'OP-STORE-1')?.stage).toBe(
+      'contacted',
+    );
+    expect(getCommittedDeal(store.getState(), 'OP-STORE-3')?.stage).toBe(
+      'new_lead',
+    );
+  });
+
+  it('retries failed records only with their original operation and version', async () => {
+    const api = createApi([
+      makeDeal(),
+      makeDeal({ id: 'OP-STORE-2' }),
+      makeDeal({ id: 'OP-STORE-3' }),
+    ]);
+    api.armFailNextSave();
+    const store = createPipelineStore(api, {
+      createOperationId: createIdFactory(),
+    });
+    const batchSpy = vi.spyOn(api, 'updateDealStages');
+
+    await store
+      .getState()
+      .startBulk(['OP-STORE-1', 'OP-STORE-2', 'OP-STORE-3'], 'contacted');
+
+    expect(store.getState().bulkOperation?.counts).toMatchObject({
+      succeeded: 2,
+      failed: 1,
+      conflict: 0,
+    });
+    expect(store.getState().bulkOperation?.failedIds).toEqual(['OP-STORE-1']);
+    const failedRequest = batchSpy.mock.calls[0][0][0];
+    await store.getState().retryBulkFailures();
+
+    expect(batchSpy).toHaveBeenCalledTimes(2);
+    expect(batchSpy.mock.calls[1][0]).toEqual([failedRequest]);
+    expect(store.getState().bulkOperation?.counts).toMatchObject({
+      succeeded: 3,
+      failed: 0,
+    });
+    expect(api.getDeals().map((deal) => deal.version)).toEqual([2, 2, 2]);
+  });
+
+  it('requires explicit version-based conflict resolution and tracks apply as a new save', async () => {
+    const api = createApi([makeDeal(), makeDeal({ id: 'OP-STORE-2' })]);
+    api.armConflictNextSave();
+    const store = createPipelineStore(api, {
+      createOperationId: createIdFactory(),
+    });
+    const batchSpy = vi.spyOn(api, 'updateDealStages');
+    await store.getState().startBulk(['OP-STORE-1', 'OP-STORE-2'], 'lost');
+
+    const operation = store.getState().bulkOperation;
+    expect(operation?.counts).toMatchObject({ conflict: 1, succeeded: 1 });
+    const conflictedId = operation?.conflictIds[0];
+    expect(conflictedId).toBe('OP-STORE-1');
+    const teammateStage = getCommittedDeal(
+      store.getState(),
+      'OP-STORE-1',
+    )?.stage;
+    await store.getState().resolveBulkConflict(conflictedId!, 'apply_intended');
+
+    expect(batchSpy).toHaveBeenCalledTimes(2);
+    expect(batchSpy.mock.calls[1][0][0]).toMatchObject({
+      dealId: 'OP-STORE-1',
+      expectedVersion: 2,
+      targetStage: 'lost',
+    });
+    expect(batchSpy.mock.calls[1][0][0].operationId).not.toBe(
+      batchSpy.mock.calls[0][0][0].operationId,
+    );
+    expect(store.getState().bulkOperation?.counts).toMatchObject({
+      succeeded: 2,
+      conflict: 0,
+    });
+    expect(getCommittedDeal(store.getState(), 'OP-STORE-1')?.stage).toBe(
+      'lost',
+    );
+    expect(teammateStage).not.toBe('lost');
+  });
+
+  it('bounds active batch concurrency and reports progress per completed outcome', async () => {
+    const pendingDelays: Array<ReturnType<typeof deferred<void>>> = [];
+    let activeDelays = 0;
+    let maximumActiveDelays = 0;
+    const api = new FakePipelineApi(
+      Array.from({ length: 1_000 }, (_, index) =>
+        makeDeal({ id: `OP-BULK-${index}` }),
+      ),
+      OWNERS,
+      {
+        random: () => 0.5,
+        now: () => REFERENCE + 100_000,
+        sleep: () => {
+          activeDelays += 1;
+          maximumActiveDelays = Math.max(maximumActiveDelays, activeDelays);
+          const delay = deferred<void>();
+          pendingDelays.push(delay);
+          return delay.promise.finally(() => {
+            activeDelays -= 1;
+          });
+        },
+      },
+    );
+    api.setNetworkSettings({
+      minimumLatencyMs: 0,
+      maximumLatencyMs: 0,
+      failureProbability: 0,
+      offline: false,
+    });
+    const store = createPipelineStore(api, {
+      createOperationId: createIdFactory(),
+    });
+    const batchSpy = vi.spyOn(api, 'updateDealStages');
+    const run = store.getState().startBulk(
+      Array.from({ length: 1_000 }, (_, index) => `OP-BULK-${index}`),
+      'contacted',
+    );
+
+    expect(pendingDelays).toHaveLength(3);
+    expect(store.getState().bulkOperation?.counts.processing).toBe(600);
+    let settledBatches = 0;
+    while (settledBatches < 5) {
+      const currentDelays = pendingDelays.splice(0);
+      currentDelays.forEach((delay) => delay.resolve());
+      settledBatches += currentDelays.length;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    await run;
+
+    expect(maximumActiveDelays).toBe(3);
+    expect(batchSpy).toHaveBeenCalledTimes(5);
+    expect(
+      batchSpy.mock.calls.every(([requests]) => requests.length <= 200),
+    ).toBe(true);
+    expect(store.getState().bulkOperation?.counts).toMatchObject({
+      succeeded: 1_000,
+      pending: 0,
+      processing: 0,
+    });
+  });
+
+  it('prevents a local save racing a record reserved by a running bulk job', async () => {
+    const delay = deferred<void>();
+    const api = new FakePipelineApi(
+      [makeDeal(), makeDeal({ id: 'OP-STORE-2' })],
+      OWNERS,
+      {
+        random: () => 0.5,
+        now: () => REFERENCE + 100_000,
+        sleep: () => delay.promise,
+      },
+    );
+    api.setNetworkSettings({
+      minimumLatencyMs: 0,
+      maximumLatencyMs: 0,
+      failureProbability: 0,
+      offline: false,
+    });
+    const store = createPipelineStore(api, {
+      createOperationId: createIdFactory(),
+    });
+    const bulk = store.getState().startBulk(['OP-STORE-1'], 'contacted');
+
+    expect(await store.getState().saveStage('OP-STORE-1', 'won')).toBeNull();
+    const unrelated = store.getState().saveStage('OP-STORE-2', 'won');
+    expect(store.getState().mutationStates.get('OP-STORE-2')?.status).toBe(
+      'saving',
+    );
+    delay.resolve();
+    await Promise.all([bulk, unrelated]);
+  });
+
+  it('uses captured successful versions for bulk Undo and preserves teammate updates', async () => {
+    const api = createApi([
+      makeDeal(),
+      makeDeal({ id: 'OP-STORE-2' }),
+      makeDeal({ id: 'OP-STORE-3' }),
+    ]);
+    const store = createPipelineStore(api, {
+      createOperationId: createIdFactory(),
+    });
+    const batchSpy = vi.spyOn(api, 'updateDealStages');
+    await store
+      .getState()
+      .startBulk(['OP-STORE-1', 'OP-STORE-2', 'OP-STORE-3'], 'contacted');
+    api.simulateTeammateUpdate('OP-STORE-1');
+
+    await store.getState().undoBulk();
+
+    expect(batchSpy.mock.calls[1][0]).toHaveLength(3);
+    expect(batchSpy.mock.calls[1][0][0]).toMatchObject({
+      dealId: 'OP-STORE-1',
+      expectedVersion: 2,
+      targetStage: 'new_lead',
+    });
+    expect(store.getState().bulkOperation?.undoCounts).toMatchObject({
+      succeeded: 2,
+      conflict: 1,
+    });
+    expect(getCommittedDeal(store.getState(), 'OP-STORE-1')?.version).toBe(3);
+    expect(getCommittedDeal(store.getState(), 'OP-STORE-1')?.stage).toBe(
+      'negotiation',
+    );
+  });
+
+  it('retains commits from completed batches when a later batch goes offline', async () => {
+    const delays: Array<ReturnType<typeof deferred<void>>> = [];
+    const api = new FakePipelineApi(
+      Array.from({ length: 201 }, (_, index) =>
+        makeDeal({ id: `OP-OFFLINE-${index}` }),
+      ),
+      OWNERS,
+      {
+        random: () => 0.5,
+        now: () => REFERENCE + 100_000,
+        sleep: () => {
+          const delay = deferred<void>();
+          delays.push(delay);
+          return delay.promise;
+        },
+      },
+    );
+    api.setNetworkSettings({
+      minimumLatencyMs: 0,
+      maximumLatencyMs: 0,
+      failureProbability: 0,
+      offline: false,
+    });
+    const store = createPipelineStore(api, {
+      createOperationId: createIdFactory(),
+    });
+    const run = store.getState().startBulk(
+      Array.from({ length: 201 }, (_, index) => `OP-OFFLINE-${index}`),
+      'contacted',
+    );
+    expect(delays).toHaveLength(2);
+
+    delays[0].resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(api.getDeal('OP-OFFLINE-0')?.version).toBe(2);
+    api.setNetworkSettings({
+      ...api.getSimulatorControls().network,
+      offline: true,
+    });
+    delays[1].resolve();
+    await run;
+
+    expect(store.getState().bulkOperation?.counts).toMatchObject({
+      succeeded: 200,
+      failed: 1,
+      conflict: 0,
+    });
+    expect(api.getDeal('OP-OFFLINE-200')?.version).toBe(1);
+  });
+
+  it('retries only failed bulk Undo requests with the original captured version', async () => {
+    const api = createApi([
+      makeDeal(),
+      makeDeal({ id: 'OP-STORE-2' }),
+      makeDeal({ id: 'OP-STORE-3' }),
+    ]);
+    const store = createPipelineStore(api, {
+      createOperationId: createIdFactory(),
+    });
+    const requestSpy = vi.spyOn(api, 'updateDealStages');
+    await store
+      .getState()
+      .startBulk(['OP-STORE-1', 'OP-STORE-2', 'OP-STORE-3'], 'contacted');
+    api.armFailNextSave();
+    await store.getState().undoBulk();
+
+    expect(store.getState().bulkOperation?.undoCounts).toMatchObject({
+      succeeded: 2,
+      failed: 1,
+    });
+    const failedUndo = store
+      .getState()
+      .bulkOperation?.undoIds.map((id) => ({
+        id,
+        record: store
+          .getState()
+          .bulkOperation?.batches.get(0)
+          ?.find((record) => record.dealId === id),
+      }))
+      .find(({ record }) => record?.undoStatus === 'failed');
+    expect(failedUndo?.record?.undoRequest?.expectedVersion).toBe(2);
+
+    await store.getState().retryBulkUndo();
+    expect(requestSpy).toHaveBeenCalledTimes(3);
+    expect(requestSpy.mock.calls[2][0]).toEqual([
+      failedUndo?.record?.undoRequest,
+    ]);
+    expect(store.getState().bulkOperation?.undoCounts).toMatchObject({
+      succeeded: 3,
+      failed: 0,
+    });
+  });
+
+  it('processes 5,000 selected records in 200-record batch calls', async () => {
+    const deals = Array.from({ length: 5_000 }, (_, index) =>
+      makeDeal({ id: `OP-PERF-${index}` }),
+    );
+    const api = createApi(deals);
+    const store = createPipelineStore(api, {
+      createOperationId: createIdFactory(),
+    });
+    const requestSpy = vi.spyOn(api, 'updateDealStages');
+    const startedAt = performance.now();
+
+    await store.getState().startBulk(
+      deals.map((deal) => deal.id),
+      'contacted',
+    );
+
+    const elapsedMs = performance.now() - startedAt;
+    expect(requestSpy).toHaveBeenCalledTimes(25);
+    expect(
+      requestSpy.mock.calls.every(([requests]) => requests.length <= 200),
+    ).toBe(true);
+    expect(store.getState().bulkOperation?.counts.succeeded).toBe(5_000);
+    console.info(
+      `[bulk benchmark] 5,000 records completed in ${elapsedMs.toFixed(1)} ms (zero simulated latency)`,
+    );
+  });
+
+  it('processes all 50,000 deals without per-record requests', async () => {
+    const deals = Array.from({ length: 50_000 }, (_, index) =>
+      makeDeal({ id: `OP-FULL-${index}` }),
+    );
+    const api = createApi(deals);
+    const store = createPipelineStore(api, {
+      createOperationId: createIdFactory(),
+    });
+    const requestSpy = vi.spyOn(api, 'updateDealStages');
+    const startedAt = performance.now();
+
+    await store.getState().startBulk(
+      deals.map((deal) => deal.id),
+      'contacted',
+    );
+
+    const elapsedMs = performance.now() - startedAt;
+    expect(requestSpy).toHaveBeenCalledTimes(250);
+    expect(
+      requestSpy.mock.calls.every(([requests]) => requests.length <= 200),
+    ).toBe(true);
+    expect(store.getState().bulkOperation?.counts.succeeded).toBe(50_000);
+    console.info(
+      `[bulk benchmark] 50,000 records completed in ${elapsedMs.toFixed(1)} ms (zero simulated latency)`,
+    );
+  });
 });

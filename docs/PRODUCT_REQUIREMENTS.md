@@ -14,7 +14,7 @@ Each deal represents a potential sale and has a company, deal value, owner, and 
 6. Won
 7. Lost
 
-There is no real backend. The application includes an independent in-memory fake API that simulates latency, failed saves, offline conditions, and teammate changes. Successful individual saves and conflict snapshots update the displayed workspace, but teammate-only updates are not continuously synchronized. Refreshing resets simulated server changes.
+There is no real backend. The application includes an independent in-memory fake API that simulates latency, failed saves, offline conditions, and teammate changes. While online, the workspace subscribes to simulated API events; missed offline changes are reconciled from a versioned snapshot on reconnect. Refreshing the page resets simulated server changes.
 
 ## Users and needs
 
@@ -61,26 +61,31 @@ The following are product decisions for this project, not externally mandated as
 - Clearing filters removes user-applied filters without changing the selected view.
 - The domain/data foundation uses stable stage IDs, owner IDs, epoch-millisecond timestamps, integer USD values, and versioned deals. A seeded generator creates 50,000 records by default and supports configurable size, seed, and reference time.
 - The UI computes filters, sorting, counts, and metrics against the complete generated dataset. The table virtualizes the complete matching collection and reports the visible range and matching count.
-- The fake API owns an independent copied Map of authoritative in-memory records, supports async version-checked stage changes, bounded idempotency, typed events, offline/failure simulation, and teammate updates. The Simulator panel configures this server simulation; it does not make the visible deal table or collaboration live.
+- The fake API owns an independent copied Map of authoritative in-memory records, supports version-checked single and batch stage changes, bounded idempotency, typed events, offline/failure simulation, and teammate updates. The Simulator panel configures this server simulation. The workspace coalesces subscribed changes by deal ID and applies only newer versions; reconnect reconciles missed offline updates from the authoritative snapshot without clearing pending user intentions.
+- Teammate updates refresh row content and metrics without reordering the current displayed result. When a teammate change affects view membership or the active sort key, the workspace explains that its displayed result is a snapshot, reports the latest matching count, and offers Refresh View. Refresh preserves a visible row anchor where possible; ID-based selection remains intact and selected records outside the current view are reported.
 - Automatic teammate activity defaults to one server-side update every five seconds. Disabling the loop and closing the application clear its timer. Teammates can change server records while client offline mode is enabled.
 - Fail Next Save and Trigger Conflict are one-shot API controls. Invalid or initially offline requests do not consume them; Fail Next Save takes precedence if both are armed. Trigger Conflict commits a real teammate change to the same record during the simulated request delay.
 - Simulator defaults reset settings and armed controls only. They do not undo committed server changes. All simulated server changes are in memory and disappear on refresh; the baseline is regenerated at page initialization with the configured seed and current reference time.
+- Bulk updates use batches of up to 200 records and at most three active batches. One simulated latency applies to each batch; random failures, version conflicts, and commits are evaluated independently per record. These are implementation decisions, not assignment-specified limits.
+- Bulk work captures the selected IDs, versions, previous stages, target, actor, and unique per-record operation IDs at confirmation. Selection and filters can subsequently change without changing the job snapshot.
+- Existing same-stage records are counted as skipped rather than successful. Records with unresolved single-deal mutations are explicitly skipped. Moving to Lost or selecting 100 or more deals requires one accessible confirmation.
+- One bulk job is retained at a time. Retry reuses the captured request only for failed records; conflicts require explicit per-deal review. Undo is a new bounded batch mutation using each successful result's committed version. The user must dismiss results (which also removes remaining Undo eligibility) before starting another job.
 
 ### Daily prioritization
 
-Plan views for **Needs Attention**, **Updated Today**, **My Deals**, and **All Deals**. Provide search and relevant stage, owner, and date filters. Make prioritization rules transparent. Needs Attention should include open deals with due or overdue follow-ups and exclude Won and Lost deals.
+Provide **Needs Attention**, **Updated Today**, **My Deals**, and **All Deals**. Search and stage, owner, follow-up, and update-date filters work over the full dataset. Needs Attention includes open deals with due or overdue follow-ups and excludes Won and Lost deals.
 
 ### Individual updates
 
-Inline stage editing uses explicit saving, saved, failed, and conflict states. Failed operations are retryable with the original operation payload; pending intentions can be reverted. Undo of a successful save is a new version-checked operation and is available only while its expected version remains current. Conflict resolution is explicit: keep the latest server value or reapply the user's intended stage against the newest version. These individual workflows are implemented against the in-memory API; bulk stage operations are not.
+Inline stage editing uses explicit saving, saved, failed, and conflict states. Failed operations are retryable with the original operation payload; pending intentions can be reverted. Undo of a successful save is a new version-checked operation and is available only while its expected version remains current. Conflict resolution is explicit: keep the latest server value or reapply the user's intended stage against the newest version. Individual and bulk stage workflows are implemented against the in-memory API.
 
 ### Bulk updates
 
-Plan row selection, clear selection counts and scope, and selection of all records matching the current filters. Snapshot selected IDs before execution. Show progress without blocking the workspace. Preserve successful changes when other records fail; allow retry of failed records only; report conflicts separately; offer safe Undo for successful changes. Add safeguards against accidental large destructive stage changes.
+Row selection, clear-selection counts and scope, and select-all-matching operate over stable deal IDs, including virtualized rows. A bulk operation snapshots selected IDs and their committed versions/stages; it does not re-evaluate filters. A compact progress/results panel remains visible while the workspace stays usable. Successful, failed, conflicted, skipped, and invalid records are counted separately. Retry targets failures only; conflicts are reviewed individually; Undo is a new version-checked operation for successful changes only. Moving to Lost and selections of 100 or more receive a single confirmation.
 
 ### Collaboration
 
-The product goal is to reflect teammate changes promptly while preserving focus, selection, and scroll position. The current phase detects teammate changes when a save conflicts, shows the latest committed and intended values, and allows keeping the latest value or explicitly reapplying the intention. Continuous event reconciliation, background updates, and refreshable pending ordering or membership are not implemented; the interface discloses that limitation.
+The workspace reflects simulated teammate events while online and reconciles missed updates from a full authoritative snapshot after reconnect. The collaboration indicator explicitly identifies this as simulated, not a production collaboration service. To avoid disruptive movement, teammate updates do not silently change the displayed result order or membership; a pending-view notice provides the latest match count and an explicit Refresh View action. Selection remains ID-based across refreshes, with out-of-view selections disclosed. A pending local intention retains its original expected version; a subsequent stale save remains a conflict for explicit resolution rather than silently overwriting the teammate's change.
 
 ### Accessibility
 

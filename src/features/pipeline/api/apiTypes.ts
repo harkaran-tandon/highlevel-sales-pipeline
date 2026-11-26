@@ -8,6 +8,8 @@ export interface StageUpdateRequest {
   actorId: string;
 }
 
+export const MAX_STAGE_UPDATE_BATCH_SIZE = 200;
+
 export type NetworkFailureReason =
   'offline' | 'offline_during_request' | 'simulated_failure' | 'random_failure';
 
