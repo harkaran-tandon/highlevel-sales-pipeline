@@ -7,7 +7,6 @@ import {
   Command,
   Layers3,
   SlidersHorizontal,
-  UserRound,
 } from 'lucide-react';
 import PipelineWorkspace, {
   type PipelineWorkspaceHandle,
@@ -96,10 +95,15 @@ export default function App() {
         if (shortcutsOpenRef.current) return;
         event.preventDefault();
         shortcutsOpenRef.current = true;
-        shortcutsReturnFocusRef.current =
-          document.activeElement instanceof HTMLElement
-            ? document.activeElement
-            : null;
+        const activeElement = document.activeElement;
+        const returnTarget =
+          activeElement instanceof HTMLElement && activeElement.tabIndex >= 0
+            ? activeElement
+            : shortcutsButtonRef.current;
+        if (returnTarget === shortcutsButtonRef.current) {
+          shortcutsButtonRef.current?.focus({ preventScroll: true });
+        }
+        shortcutsReturnFocusRef.current = returnTarget;
         setShortcutsOpen(true);
       }
     }
@@ -135,7 +139,7 @@ export default function App() {
           </span>
           <span className="product-name">Opportunities</span>
           <span className="brand-divider" aria-hidden="true" />
-          <span className="workspace-label">Sales workspace</span>
+          <span className="workspace-label">Sales pipeline</span>
         </div>
 
         <div className="header-actions">
@@ -191,16 +195,15 @@ export default function App() {
             <CircleHelp size={17} aria-hidden="true" />
           </button>
           <span className="header-divider" aria-hidden="true" />
-          <div className="current-user">
+          <div
+            aria-label={`Simulated current user: ${currentUser?.name ?? 'Unknown'}`}
+            className="current-user"
+            title={`Simulated current user: ${currentUser?.name ?? 'Unknown'}`}
+          >
             <span className="user-avatar" aria-hidden="true">
               {currentUser?.initials}
             </span>
             <span className="current-user-name">{currentUser?.name}</span>
-            <UserRound
-              className="user-menu-indicator"
-              size={14}
-              aria-hidden="true"
-            />
           </div>
         </div>
       </header>

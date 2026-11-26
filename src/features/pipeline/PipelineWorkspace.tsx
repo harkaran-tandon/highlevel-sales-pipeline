@@ -165,6 +165,7 @@ function MetricCard({
   detail,
   accent,
   valueTitle,
+  active = false,
   onClick,
 }: {
   icon: ReactNode;
@@ -173,10 +174,16 @@ function MetricCard({
   detail: string;
   accent: 'blue' | 'amber' | 'red' | 'green' | 'slate';
   valueTitle?: string;
+  active?: boolean;
   onClick: () => void;
 }) {
   return (
-    <button className="metric-card" type="button" onClick={onClick}>
+    <button
+      aria-pressed={active}
+      className={`metric-card${active ? ' is-active' : ''}`}
+      type="button"
+      onClick={onClick}
+    >
       <span className={`metric-icon metric-icon-${accent}`}>{icon}</span>
       <span className="metric-content">
         <span className="metric-label">{label}</span>
@@ -192,10 +199,12 @@ function MetricCard({
 
 function PipelineOverview({
   metrics,
+  stageFilter,
   onOpenDeals,
   onStageClick,
 }: {
   metrics: ReturnType<typeof calculatePipelineMetrics>;
+  stageFilter: StageFilter;
   onOpenDeals: () => void;
   onStageClick: (stage: DealStage) => void;
 }) {
@@ -218,7 +227,11 @@ function PipelineOverview({
         {DEAL_STAGES.map((stage) => (
           <button
             aria-label={`${stage.label}: ${metrics.stageCounts[stage.id].toLocaleString()} deals. Filter by this stage`}
-            className="stage-segment"
+            aria-pressed={
+              stageFilter === stage.id ||
+              (stageFilter === 'open' && stage.isOpen)
+            }
+            className={`stage-segment${stageFilter === stage.id || (stageFilter === 'open' && stage.isOpen) ? ' is-active' : ''}`}
             key={stage.id}
             style={{
               flexGrow: Math.max(metrics.stageCounts[stage.id], 0.35),
@@ -234,7 +247,11 @@ function PipelineOverview({
       <div className="stage-legend">
         {DEAL_STAGES.map((stage) => (
           <button
-            className="stage-legend-item"
+            aria-pressed={
+              stageFilter === stage.id ||
+              (stageFilter === 'open' && stage.isOpen)
+            }
+            className={`stage-legend-item${stageFilter === stage.id || (stageFilter === 'open' && stage.isOpen) ? ' is-active' : ''}`}
             key={stage.id}
             type="button"
             onClick={() => onStageClick(stage.id)}
@@ -1241,6 +1258,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
       <>
         <section className="metrics-grid" aria-label="Pipeline metrics">
           <MetricCard
+            active={view === 'all_deals' && stageFilter === 'open'}
             accent="blue"
             detail="Excludes Won and Lost"
             icon={<BriefcaseBusiness size={17} aria-hidden="true" />}
@@ -1249,6 +1267,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
             value={metrics.totalOpenDeals.toLocaleString()}
           />
           <MetricCard
+            active={view === 'all_deals' && stageFilter === 'open'}
             accent="slate"
             detail="Potential revenue · USD"
             icon={<DollarSign size={17} aria-hidden="true" />}
@@ -1258,6 +1277,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
             valueTitle={formatUsd(metrics.totalOpenPipelineValue)}
           />
           <MetricCard
+            active={view === 'needs_attention' && followUpFilter !== 'overdue'}
             accent="amber"
             detail="Due or overdue · you"
             icon={<AlertCircle size={17} aria-hidden="true" />}
@@ -1266,6 +1286,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
             value={metrics.currentUserNeedsAttentionCount.toLocaleString()}
           />
           <MetricCard
+            active={view === 'needs_attention' && followUpFilter === 'overdue'}
             accent="red"
             detail="Follow-up past due · you"
             icon={<CircleAlert size={17} aria-hidden="true" />}
@@ -1277,6 +1298,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
 
         <PipelineOverview
           metrics={metrics}
+          stageFilter={stageFilter}
           onOpenDeals={showOpenDeals}
           onStageClick={chooseStage}
         />
@@ -1700,8 +1722,6 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
             {displayedDeals.length === 0
               ? '0 deals in the current result snapshot'
               : `Showing ${visibleStart.toLocaleString()}–${visibleEnd.toLocaleString()} of ${displayedDeals.length.toLocaleString()} deals in the current view.`}
-            <span className="footer-separator">·</span>
-            In-app simulated collaboration
           </div>
         </section>
         {reviewedDealId && (

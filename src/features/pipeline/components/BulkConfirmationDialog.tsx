@@ -68,7 +68,8 @@ export default function BulkConfirmationDialog({
           <div>
             <p className="eyebrow">Confirm bulk stage change</p>
             <h2 id="bulk-confirmation-title">
-              Move {selectedCount.toLocaleString()} selected deals?
+              Move {selectedCount.toLocaleString()} selected{' '}
+              {selectedCount === 1 ? 'deal' : 'deals'}?
             </h2>
           </div>
           <button
@@ -81,9 +82,24 @@ export default function BulkConfirmationDialog({
           </button>
         </header>
         <div className="mutation-review-body">
+          <dl className="bulk-confirmation-counts">
+            <div>
+              <dt>Selected</dt>
+              <dd>
+                {selectedCount.toLocaleString()}{' '}
+                {selectedCount === 1 ? 'deal' : 'deals'}
+              </dd>
+            </div>
+            <div>
+              <dt>Eligible changes</dt>
+              <dd>
+                {changeCount.toLocaleString()}{' '}
+                {changeCount === 1 ? 'deal' : 'deals'}
+              </dd>
+            </div>
+          </dl>
           <p id="bulk-confirmation-description">
-            Up to {changeCount.toLocaleString()} deals will move to{' '}
-            {targetLabel}.
+            Eligible deals will move to {targetLabel}.
             {targetStage === 'lost' &&
               ' Closed deals leave open-deal views and metrics.'}{' '}
             Records already in this stage or blocked by an unresolved save will
