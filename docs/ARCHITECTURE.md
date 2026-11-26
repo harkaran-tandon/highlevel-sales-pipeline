@@ -2,7 +2,7 @@
 
 ## Current foundation
 
-The project is initialized with React, strict TypeScript, Vite, Tailwind CSS 4, Lucide React, ESLint, Prettier, and npm. Phase 3 adds the design system and a presentation-only workspace backed by local illustrative fixtures. The 50,000-record data set, fake API, persistence, real save states, bulk mutations, and collaboration remain unimplemented; the capabilities below are plans unless explicitly described as presentation-only.
+The project is initialized with React, strict TypeScript, Vite, Tailwind CSS 4, Lucide React, ESLint, Prettier, and npm. Phase 3 established the design system and table-first workspace. Phase 4 adds strict domain types, 20 owner records, a seeded 50,000-deal generator, pure date/filter/sort/metric utilities, and domain tests. The generated data is created once at module initialization and the current UI computes against the full dataset while rendering at most 100 matching rows. Virtualization, fake API, persistence, real save states, mutations, and collaboration remain unimplemented.
 
 ## Planned boundaries
 
@@ -16,7 +16,9 @@ Do not introduce a real backend or real WebSocket infrastructure. Keep committed
 
 ## Data and scale
 
-- Generate a deterministic, realistic dataset of 50,000 deals and 20 owners.
+- The default data source is a deterministic custom generator for 50,000 deals and 20 owners; it accepts dataset size, seed, and reference timestamp. Proportional stage allocation preserves the requested total.
+- Stage identifiers, display labels, ordering, colors, and open/closed classification are shared in stage metadata. Stored domain records use those identifiers, epoch-millisecond timestamps, integer USD values, owner IDs, version 1, and no derived or transient UI fields.
+- The browser creates the generated dataset once at module initialization. Filtering, sorting, and metrics operate on the full array. The UI currently renders no more than the first 100 matches and labels that limit; this is not pagination or virtualization.
 - Use stable, unique deal IDs; store selection by ID, never by row position.
 - Normalize deal entities and use granular subscriptions where useful.
 - Consider fields `id`, `name`, `company`, `ownerId`, `value`, `stage`, `createdAt`, `updatedAt`, `nextFollowUpAt`, `updatedBy`, and `version`. This is a proposed schema, not a mandated external contract.
@@ -42,9 +44,9 @@ Plan a discoverable panel with adjustable minimum/maximum latency, failure proba
 
 Defaults: 300–1500 ms save latency, 10% save failure probability, and teammate simulation enabled at a 5-second interval. The interval is configurable. The 5-second interval is an approved product decision, not an assignment requirement. Changes to simulator controls should be explicit and observable.
 
-The simulated current user should be selected from the 20 generated owners. The default landing view is that user's open deals with due or overdue follow-ups. Updated Today uses the browser's local timezone. An open stagnant deal is one not updated for 30 days; Won and Lost deals are excluded from both stagnant and attention views. These are approved product decisions, not assignment requirements.
+The simulated current user is Maya Chen from the 20 generated owners. The default landing view is that user's open deals with due or overdue follow-ups. Updated Today uses the browser's local timezone. An open stagnant deal is one whose update timestamp is at least 30 days old; Won and Lost deals are excluded from both stagnant and attention views. Currency is USD without switching or conversion. These are approved product decisions, not assignment requirements.
 
-The workspace uses USD as an intentional product assumption; do not add currency switching or conversion. Needs Attention uses a deterministic priority order (overdue, earliest follow-up, highest value, stable ID); other views default to Recently Updated, retaining explicit user sort choices per view. The current-user scope in Needs Attention is not combined with an owner filter. Relative follow-up labels use local calendar dates and expose the exact date accessibly.
+The workspace uses USD as an intentional product assumption; do not add currency switching or conversion. Needs Attention uses a deterministic priority order (overdue, due today, earlier follow-up timestamp, higher value, stable ID); other views default to Recently Updated, retaining explicit user sort choices per view. The current-user scope in Needs Attention is not combined with an owner filter. Relative follow-up labels use local calendar dates and expose the exact date accessibly.
 
 ## State and libraries
 

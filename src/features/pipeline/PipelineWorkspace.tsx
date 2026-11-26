@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import {
   AlertCircle,
   ArrowDownWideNarrow,
@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   CircleAlert,
+  CircleDashed,
   CircleHelp,
   CircleUserRound,
   Clock3,
@@ -14,310 +15,98 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
+import { CURRENT_USER_ID, DEAL_STAGE_BY_ID, DEAL_STAGES } from './constants';
 import {
-  CURRENT_USER,
-  OWNERS,
-  PIPELINE_STAGES,
-  type Deal,
-  type PipelineStage,
-  type SaveStatus,
-  SAMPLE_DEALS,
-} from './sampleDeals';
+  INITIAL_DEALS,
+  INITIAL_REFERENCE_TIMESTAMP,
+} from './data/initialDeals';
+import { OWNERS } from './data/owners';
+import {
+  filterDeals,
+  type DealView,
+  type FollowUpFilter,
+  type LastUpdatedFilter,
+  type StageFilter,
+} from './utils/dealFilters';
+import {
+  getFollowUpLabel,
+  getLocalCalendarDayDifference,
+  isUpdatedToday,
+} from './utils/dealDates';
+import { formatShortDate, formatUsd } from './utils/formatters';
+import { sortDeals, type DealSortOrder } from './utils/dealSorting';
+import { calculatePipelineMetrics } from './utils/pipelineMetrics';
+import type { Deal, DealStage, Owner } from './types';
 
-type ViewName = 'Needs Attention' | 'All Deals' | 'My Deals' | 'Updated Today';
-type FollowUpFilter = 'all' | 'overdue' | 'today' | 'upcoming' | 'none';
-type UpdatedFilter = 'all' | 'today' | 'week' | 'stagnant';
-type StageFilter = 'all' | 'open' | PipelineStage;
-type SortOrder =
-  | 'attention-priority'
-  | 'updated-desc'
-  | 'updated-asc'
-  | 'value-desc'
-  | 'value-asc'
-  | 'name-asc';
+const MAX_RENDERED_DEALS = 100;
+const DEFAULT_SORT_BY_VIEW: Record<DealView, DealSortOrder> = {
+  needs_attention: 'attention_priority',
+  all_deals: 'updated_desc',
+  my_deals: 'updated_desc',
+  updated_today: 'updated_desc',
+};
 
-const VIEWS: ViewName[] = [
-  'Needs Attention',
-  'All Deals',
-  'My Deals',
-  'Updated Today',
+const VIEWS: { id: DealView; label: string }[] = [
+  { id: 'needs_attention', label: 'Needs Attention' },
+  { id: 'all_deals', label: 'All Deals' },
+  { id: 'my_deals', label: 'My Deals' },
+  { id: 'updated_today', label: 'Updated Today' },
 ];
 
-function isClosed(stage: PipelineStage): boolean {
-  return stage === 'Won' || stage === 'Lost';
+const OWNER_BY_ID = new Map(OWNERS.map((owner) => [owner.id, owner]));
+
+function getOwner(ownerId: string): Owner | undefined {
+  return OWNER_BY_ID.get(ownerId);
 }
 
-function startOfLocalDay(date: Date): Date {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+function stageStyle(stage: DealStage): CSSProperties {
+  const metadata = DEAL_STAGE_BY_ID.get(stage);
+  if (!metadata) return {};
+  return {
+    color: metadata.textColor,
+    backgroundColor: metadata.backgroundColor,
+    borderColor: `color-mix(in srgb, ${metadata.barColor} 22%, white)`,
+  };
 }
 
-function isSameLocalDay(left: Date, right: Date): boolean {
+function StatusIndicator() {
   return (
-    left.getFullYear() === right.getFullYear() &&
-    left.getMonth() === right.getMonth() &&
-    left.getDate() === right.getDate()
-  );
-}
-
-function isDueTodayOrOverdue(deal: Deal): boolean {
-  return (
-    deal.nextFollowUpAt !== null &&
-    startOfLocalDay(deal.nextFollowUpAt) <= startOfLocalDay(new Date())
-  );
-}
-
-function isOverdue(deal: Deal): boolean {
-  return (
-    deal.nextFollowUpAt !== null &&
-    startOfLocalDay(deal.nextFollowUpAt) < startOfLocalDay(new Date())
-  );
-}
-
-function localCalendarDayNumber(date: Date): number {
-  let year = date.getFullYear();
-  const month = date.getMonth() + 1;
-  year -= month <= 2 ? 1 : 0;
-  const era = Math.floor(year / 400);
-  const yearOfEra = year - era * 400;
-  const shiftedMonth = month + (month > 2 ? -3 : 9);
-  const dayOfYear =
-    Math.floor((153 * shiftedMonth + 2) / 5) + date.getDate() - 1;
-  const dayOfEra =
-    yearOfEra * 365 +
-    Math.floor(yearOfEra / 4) -
-    Math.floor(yearOfEra / 100) +
-    dayOfYear;
-  return era * 146097 + dayOfEra;
-}
-
-function formatCurrency(value: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    maximumFractionDigits: 0,
-  }).format(value);
-}
-
-function formatDate(date: Date | null): string {
-  if (!date) return '—';
-  return new Intl.DateTimeFormat('en-US', {
-    month: 'short',
-    day: 'numeric',
-  }).format(date);
-}
-
-function formatExactDate(date: Date): string {
-  return new Intl.DateTimeFormat('en-US', {
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-  }).format(date);
-}
-
-function formatRelativeDate(date: Date): string {
-  if (isSameLocalDay(date, new Date())) return 'Today';
-  const yesterday = new Date();
-  yesterday.setDate(yesterday.getDate() - 1);
-  if (isSameLocalDay(date, yesterday)) return 'Yesterday';
-  return formatDate(date);
-}
-
-function stageClass(stage: PipelineStage): string {
-  return `stage-${stage.toLowerCase().replaceAll(' ', '-')}`;
-}
-
-function getVisibleDeals(
-  deals: Deal[],
-  view: ViewName,
-  search: string,
-  stageFilter: StageFilter,
-  ownerFilter: string,
-  followUpFilter: FollowUpFilter,
-  updatedFilter: UpdatedFilter,
-  sortOrder: SortOrder,
-): Deal[] {
-  const query = search.trim().toLowerCase();
-  const today = startOfLocalDay(new Date());
-  const weekAgo = new Date(today);
-  weekAgo.setDate(weekAgo.getDate() - 7);
-  const stagnantBefore = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-
-  const matchingDeals = deals.filter((deal) => {
-    if (
-      view === 'Needs Attention' &&
-      (deal.owner !== CURRENT_USER ||
-        isClosed(deal.stage) ||
-        !isDueTodayOrOverdue(deal))
-    ) {
-      return false;
-    }
-    if (view === 'My Deals' && deal.owner !== CURRENT_USER) return false;
-    if (view === 'Updated Today' && !isSameLocalDay(deal.updatedAt, new Date()))
-      return false;
-    if (
-      query &&
-      !`${deal.name} ${deal.company} ${deal.owner} ${deal.id}`
-        .toLowerCase()
-        .includes(query)
-    ) {
-      return false;
-    }
-    if (stageFilter === 'open' && isClosed(deal.stage)) return false;
-    if (
-      stageFilter !== 'all' &&
-      stageFilter !== 'open' &&
-      deal.stage !== stageFilter
-    )
-      return false;
-    if (ownerFilter !== 'all' && deal.owner !== ownerFilter) return false;
-    if (followUpFilter === 'overdue' && !isOverdue(deal)) return false;
-    if (
-      followUpFilter === 'today' &&
-      (deal.nextFollowUpAt === null ||
-        !isSameLocalDay(deal.nextFollowUpAt, new Date()))
-    ) {
-      return false;
-    }
-    if (
-      followUpFilter === 'upcoming' &&
-      (deal.nextFollowUpAt === null ||
-        startOfLocalDay(deal.nextFollowUpAt) <= today)
-    ) {
-      return false;
-    }
-    if (followUpFilter === 'none' && deal.nextFollowUpAt !== null) return false;
-    if (
-      updatedFilter === 'today' &&
-      !isSameLocalDay(deal.updatedAt, new Date())
-    )
-      return false;
-    if (updatedFilter === 'week' && deal.updatedAt < weekAgo) return false;
-    if (
-      updatedFilter === 'stagnant' &&
-      (isClosed(deal.stage) || deal.updatedAt > stagnantBefore)
-    )
-      return false;
-    return true;
-  });
-
-  return matchingDeals.sort((left, right) => {
-    switch (sortOrder) {
-      case 'attention-priority': {
-        const overdueOrder = Number(isOverdue(right)) - Number(isOverdue(left));
-        if (overdueOrder !== 0) return overdueOrder;
-        const leftFollowUp = left.nextFollowUpAt
-          ? localCalendarDayNumber(left.nextFollowUpAt)
-          : Number.MAX_SAFE_INTEGER;
-        const rightFollowUp = right.nextFollowUpAt
-          ? localCalendarDayNumber(right.nextFollowUpAt)
-          : Number.MAX_SAFE_INTEGER;
-        if (leftFollowUp !== rightFollowUp) return leftFollowUp - rightFollowUp;
-        if (left.value !== right.value) return right.value - left.value;
-        return left.id.localeCompare(right.id);
-      }
-      case 'updated-asc':
-        return left.updatedAt.getTime() - right.updatedAt.getTime();
-      case 'value-desc':
-        return right.value - left.value;
-      case 'value-asc':
-        return left.value - right.value;
-      case 'name-asc':
-        return left.company.localeCompare(right.company);
-      case 'updated-desc':
-        return right.updatedAt.getTime() - left.updatedAt.getTime();
-    }
-  });
-}
-
-function FollowUpCell({ deal }: { deal: Deal }) {
-  if (isClosed(deal.stage)) {
-    return (
-      <span
-        className="date-cell date-muted"
-        title="Follow-up is not applicable to a closed deal"
-      >
-        Closed
-      </span>
-    );
-  }
-
-  if (!deal.nextFollowUpAt) {
-    return (
-      <span
-        className="date-cell date-muted"
-        title="No follow-up date is scheduled"
-      >
-        No follow-up
-      </span>
-    );
-  }
-
-  const dayDifference =
-    localCalendarDayNumber(deal.nextFollowUpAt) -
-    localCalendarDayNumber(new Date());
-  const exactDate = formatExactDate(deal.nextFollowUpAt);
-
-  if (dayDifference < 0) {
-    const overdueDays = Math.abs(dayDifference);
-    return (
-      <span
-        className="date-cell date-overdue"
-        title={`Follow-up date: ${exactDate}`}
-        aria-label={`${overdueDays} ${overdueDays === 1 ? 'day' : 'days'} overdue. Follow-up date: ${exactDate}`}
-      >
-        <CircleAlert size={13} aria-hidden="true" />
-        {overdueDays} {overdueDays === 1 ? 'day' : 'days'} overdue
-      </span>
-    );
-  }
-
-  if (dayDifference === 0) {
-    return (
-      <span
-        className="date-cell date-due-today"
-        title={`Follow-up date: ${exactDate}`}
-        aria-label={`Due today. Follow-up date: ${exactDate}`}
-      >
-        <Clock3 size={13} aria-hidden="true" />
-        Due today
-      </span>
-    );
-  }
-
-  const label =
-    dayDifference === 1 ? 'Tomorrow' : formatDate(deal.nextFollowUpAt);
-  return (
-    <span
-      className="date-cell"
-      title={`Follow-up date: ${exactDate}`}
-      aria-label={`${label}. Follow-up date: ${exactDate}`}
-    >
-      {label}
+    <span className="save-status status-unavailable">
+      <CircleDashed size={14} aria-hidden="true" />
+      Not connected
     </span>
   );
 }
 
-function StatusIndicator({ status }: { status: SaveStatus }) {
-  if (status === 'saving') {
-    return (
-      <span className="save-status status-saving">
-        <span className="status-dot" />
-        Saving · demo
-      </span>
-    );
-  }
-  if (status === 'failed') {
-    return (
-      <span className="save-status status-failed">
-        <AlertCircle size={14} aria-hidden="true" />
-        Failed · demo
-      </span>
-    );
-  }
+function FollowUpCell({
+  deal,
+  referenceTimestamp,
+}: {
+  deal: Deal;
+  referenceTimestamp: number;
+}) {
+  const followUp = getFollowUpLabel(deal, referenceTimestamp);
+  const title = followUp.exactDate
+    ? `Follow-up date: ${followUp.exactDate}`
+    : followUp.kind === 'closed'
+      ? 'Follow-up is not applicable to a closed deal'
+      : 'No follow-up date is scheduled';
+
   return (
-    <span className="save-status status-saved">
-      <Check size={14} aria-hidden="true" />
-      Saved · sample
+    <span
+      className={`date-cell date-${followUp.kind}`}
+      title={title}
+      aria-label={
+        followUp.exactDate
+          ? `${followUp.text}. ${title}`
+          : `${followUp.text}. ${title}`
+      }
+    >
+      {followUp.kind === 'overdue' && (
+        <CircleAlert size={13} aria-hidden="true" />
+      )}
+      {followUp.kind === 'due-today' && <Clock3 size={13} aria-hidden="true" />}
+      {followUp.text}
     </span>
   );
 }
@@ -366,20 +155,14 @@ function MetricCard({
 }
 
 function PipelineOverview({
-  deals,
+  metrics,
   onOpenDeals,
   onStageClick,
 }: {
-  deals: Deal[];
+  metrics: ReturnType<typeof calculatePipelineMetrics>;
   onOpenDeals: () => void;
-  onStageClick: (stage: PipelineStage) => void;
+  onStageClick: (stage: DealStage) => void;
 }) {
-  const stageCounts = PIPELINE_STAGES.map((stage) => ({
-    stage,
-    count: deals.filter((deal) => deal.stage === stage).length,
-  }));
-  const total = deals.length;
-
   return (
     <div className="pipeline-overview">
       <div className="section-heading-row">
@@ -396,32 +179,43 @@ function PipelineOverview({
         role="group"
         aria-label="Filter by pipeline stage"
       >
-        {stageCounts.map(({ stage, count }) => (
+        {DEAL_STAGES.map((stage) => (
           <button
-            aria-label={`${stage}: ${count} sample deals. Filter by this stage`}
-            className={`stage-segment ${stageClass(stage)}`}
-            key={stage}
-            style={{ flexGrow: Math.max(count, 0.35), flexBasis: 0 }}
-            title={`${stage}: ${count} deals`}
+            aria-label={`${stage.label}: ${metrics.stageCounts[stage.id].toLocaleString()} deals. Filter by this stage`}
+            className="stage-segment"
+            key={stage.id}
+            style={{
+              flexGrow: Math.max(metrics.stageCounts[stage.id], 0.35),
+              flexBasis: 0,
+              backgroundColor: stage.barColor,
+            }}
+            title={`${stage.label}: ${metrics.stageCounts[stage.id].toLocaleString()} deals`}
             type="button"
-            onClick={() => onStageClick(stage)}
+            onClick={() => onStageClick(stage.id)}
           />
         ))}
       </div>
       <div className="stage-legend">
-        {stageCounts.map(({ stage, count }) => (
+        {DEAL_STAGES.map((stage) => (
           <button
             className="stage-legend-item"
-            key={stage}
+            key={stage.id}
             type="button"
-            onClick={() => onStageClick(stage)}
+            onClick={() => onStageClick(stage.id)}
           >
-            <span className={`legend-swatch ${stageClass(stage)}`} />
-            <span className="legend-name">{stage}</span>
-            <span className="legend-count">{count}</span>
+            <span
+              className="legend-swatch"
+              style={{ backgroundColor: stage.barColor }}
+            />
+            <span className="legend-name">{stage.label}</span>
+            <span className="legend-count">
+              {metrics.stageCounts[stage.id].toLocaleString()}
+            </span>
           </button>
         ))}
-        <span className="legend-total">{total} sample deals</span>
+        <span className="legend-total">
+          {metrics.totalDeals.toLocaleString()} deals
+        </span>
       </div>
     </div>
   );
@@ -447,7 +241,7 @@ function BulkActionBar({
           <Check size={14} aria-hidden="true" />
         </span>
         <strong>{count} selected</strong>
-        <span className="bulk-scope">sample deals</span>
+        <span className="bulk-scope">displayed sample rows</span>
         <button className="text-button" type="button" onClick={onClear}>
           Clear selection
         </button>
@@ -460,59 +254,70 @@ function BulkActionBar({
           <option value="" disabled>
             Move to stage
           </option>
-          {PIPELINE_STAGES.map((stage) => (
-            <option key={stage}>{stage}</option>
+          {DEAL_STAGES.map((stage) => (
+            <option key={stage.id} value={stage.id}>
+              {stage.label}
+            </option>
           ))}
         </select>
         <button
           className="button button-primary bulk-move-button"
           type="button"
           disabled
-          title="Bulk updates are not available in this phase"
+          title="Bulk execution is not implemented yet"
         >
           Move deals
         </button>
-        <span className="preview-label">Preview only</span>
+        <span className="preview-label">Unavailable</span>
       </div>
     </div>
   );
 }
 
 export default function PipelineWorkspace() {
-  const [view, setView] = useState<ViewName>('Needs Attention');
+  const [view, setView] = useState<DealView>('needs_attention');
   const [search, setSearch] = useState('');
   const [stageFilter, setStageFilter] = useState<StageFilter>('all');
   const [ownerFilter, setOwnerFilter] = useState('all');
   const [followUpFilter, setFollowUpFilter] = useState<FollowUpFilter>('all');
-  const [updatedFilter, setUpdatedFilter] = useState<UpdatedFilter>('all');
-  const [sortOrder, setSortOrder] = useState<SortOrder>('attention-priority');
+  const [updatedFilter, setUpdatedFilter] = useState<LastUpdatedFilter>('all');
+  const [sortOrder, setSortOrder] =
+    useState<DealSortOrder>('attention_priority');
   const [sortByView, setSortByView] = useState<
-    Partial<Record<ViewName, SortOrder>>
+    Partial<Record<DealView, DealSortOrder>>
   >({});
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
 
-  const visibleDeals = useMemo(
-    () =>
-      getVisibleDeals(
-        SAMPLE_DEALS,
-        view,
-        search,
-        stageFilter,
-        ownerFilter,
-        followUpFilter,
-        updatedFilter,
-        sortOrder,
-      ),
-    [
-      view,
-      search,
-      stageFilter,
-      ownerFilter,
-      followUpFilter,
-      updatedFilter,
-      sortOrder,
-    ],
+  const metrics = useMemo(
+    () => calculatePipelineMetrics(INITIAL_DEALS, INITIAL_REFERENCE_TIMESTAMP),
+    [],
   );
+
+  const matchingDeals = useMemo(() => {
+    const filtered = filterDeals(INITIAL_DEALS, {
+      view,
+      currentUserId: CURRENT_USER_ID,
+      referenceTimestamp: INITIAL_REFERENCE_TIMESTAMP,
+      search,
+      stage: stageFilter,
+      ownerId: ownerFilter,
+      followUp: followUpFilter,
+      lastUpdated: updatedFilter,
+    });
+    return sortDeals(filtered, {
+      order: sortOrder,
+      referenceTimestamp: INITIAL_REFERENCE_TIMESTAMP,
+    });
+  }, [
+    view,
+    search,
+    stageFilter,
+    ownerFilter,
+    followUpFilter,
+    updatedFilter,
+    sortOrder,
+  ]);
+  const displayedDeals = matchingDeals.slice(0, MAX_RENDERED_DEALS);
 
   const hasFilters =
     search !== '' ||
@@ -520,50 +325,19 @@ export default function PipelineWorkspace() {
     ownerFilter !== 'all' ||
     followUpFilter !== 'all' ||
     updatedFilter !== 'all';
+  const allDisplayedSelected =
+    displayedDeals.length > 0 &&
+    displayedDeals.every((deal) => selectedIds.has(deal.id));
 
-  const allVisibleSelected =
-    visibleDeals.length > 0 &&
-    visibleDeals.every((deal) => selectedIds.has(deal.id));
-  const openDeals = SAMPLE_DEALS.filter((deal) => !isClosed(deal.stage));
-  const attentionDeals = SAMPLE_DEALS.filter(
-    (deal) =>
-      deal.owner === CURRENT_USER &&
-      !isClosed(deal.stage) &&
-      isDueTodayOrOverdue(deal),
-  );
-  const overdueDeals = attentionDeals.filter(isOverdue);
-  const openValue = openDeals.reduce((total, deal) => total + deal.value, 0);
-
-  function toggleDeal(id: string) {
-    setSelectedIds((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  function selectView(nextView: DealView) {
+    setView(nextView);
+    if (nextView === 'needs_attention') setOwnerFilter('all');
+    setSortOrder(sortByView[nextView] ?? DEFAULT_SORT_BY_VIEW[nextView]);
   }
 
-  function toggleVisibleDeals() {
-    setSelectedIds((current) => {
-      const next = new Set(current);
-      if (allVisibleSelected)
-        visibleDeals.forEach((deal) => next.delete(deal.id));
-      else visibleDeals.forEach((deal) => next.add(deal.id));
-      return next;
-    });
-  }
-
-  function resetFilters(
-    nextView: ViewName,
-    nextStage: StageFilter = 'all',
-    nextFollowUp: FollowUpFilter = 'all',
-  ) {
-    selectView(nextView);
-    setSearch('');
-    setStageFilter(nextStage);
-    setOwnerFilter('all');
-    setFollowUpFilter(nextFollowUp);
-    setUpdatedFilter('all');
+  function changeSort(nextSort: DealSortOrder) {
+    setSortOrder(nextSort);
+    setSortByView((current) => ({ ...current, [view]: nextSort }));
   }
 
   function clearFilters() {
@@ -574,33 +348,59 @@ export default function PipelineWorkspace() {
     setUpdatedFilter('all');
   }
 
-  function chooseStage(stage: PipelineStage) {
-    resetFilters('All Deals', stageFilter === stage ? 'all' : stage);
-  }
-
   function showOpenDeals() {
-    resetFilters('All Deals', 'open');
+    selectView('all_deals');
+    setStageFilter('open');
+    setOwnerFilter('all');
+    setFollowUpFilter('all');
+    setUpdatedFilter('all');
+    setSearch('');
   }
 
-  function selectView(nextView: ViewName) {
-    setView(nextView);
-    if (nextView === 'Needs Attention') setOwnerFilter('all');
-    setSortOrder(
-      sortByView[nextView] ??
-        (nextView === 'Needs Attention'
-          ? 'attention-priority'
-          : 'updated-desc'),
-    );
+  function showAttentionDeals(overdueOnly = false) {
+    selectView('needs_attention');
+    setSearch('');
+    setStageFilter('all');
+    setOwnerFilter('all');
+    setFollowUpFilter(overdueOnly ? 'overdue' : 'all');
+    setUpdatedFilter('all');
   }
 
-  function changeSort(nextSort: SortOrder) {
-    setSortOrder(nextSort);
-    setSortByView((current) => ({ ...current, [view]: nextSort }));
+  function chooseStage(stage: DealStage) {
+    selectView('all_deals');
+    setSearch('');
+    setOwnerFilter('all');
+    setFollowUpFilter('all');
+    setUpdatedFilter('all');
+    setStageFilter((current) => (current === stage ? 'all' : stage));
   }
 
-  function handleOwnerChange(owner: string) {
-    setOwnerFilter(owner);
-    if (owner !== 'all') selectView('All Deals');
+  function toggleDeal(id: string) {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleDisplayedDeals() {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (allDisplayedSelected) {
+        displayedDeals.forEach((deal) => next.delete(deal.id));
+      } else {
+        displayedDeals.forEach((deal) => next.add(deal.id));
+      }
+      return next;
+    });
+  }
+
+  function handleOwnerChange(ownerId: string) {
+    if (view === 'needs_attention' && ownerId !== 'all') {
+      selectView('all_deals');
+    }
+    setOwnerFilter(ownerId);
   }
 
   return (
@@ -612,36 +412,36 @@ export default function PipelineWorkspace() {
           icon={<BriefcaseBusiness size={17} aria-hidden="true" />}
           label="Open deals"
           onClick={showOpenDeals}
-          value={openDeals.length.toLocaleString()}
+          value={metrics.totalOpenDeals.toLocaleString()}
         />
         <MetricCard
           accent="slate"
-          detail="Potential revenue"
+          detail="Potential revenue · USD"
           icon={<DollarSign size={17} aria-hidden="true" />}
           label="Open pipeline value"
           onClick={showOpenDeals}
-          value={formatCurrency(openValue)}
+          value={formatUsd(metrics.totalOpenPipelineValue)}
         />
         <MetricCard
           accent="amber"
           detail="Due or overdue · you"
           icon={<AlertCircle size={17} aria-hidden="true" />}
           label="My deals needing attention"
-          onClick={() => resetFilters('Needs Attention')}
-          value={attentionDeals.length.toString()}
+          onClick={() => showAttentionDeals()}
+          value={metrics.currentUserNeedsAttentionCount.toLocaleString()}
         />
         <MetricCard
           accent="red"
           detail="Follow-up past due · you"
           icon={<CircleAlert size={17} aria-hidden="true" />}
           label="My overdue deals"
-          onClick={() => resetFilters('Needs Attention', 'all', 'overdue')}
-          value={overdueDeals.length.toString()}
+          onClick={() => showAttentionDeals(true)}
+          value={metrics.currentUserOverdueCount.toLocaleString()}
         />
       </section>
 
       <PipelineOverview
-        deals={SAMPLE_DEALS}
+        metrics={metrics}
         onOpenDeals={showOpenDeals}
         onStageClick={chooseStage}
       />
@@ -651,35 +451,28 @@ export default function PipelineWorkspace() {
           <div className="view-tabs" role="group" aria-label="Deal views">
             {VIEWS.map((item) => (
               <button
-                key={item}
-                className={`view-tab${view === item ? ' is-active' : ''}`}
+                key={item.id}
+                className={`view-tab${view === item.id ? ' is-active' : ''}`}
                 type="button"
-                aria-pressed={view === item}
-                onClick={() => selectView(item)}
+                aria-pressed={view === item.id}
+                onClick={() => selectView(item.id)}
               >
-                {item === 'Needs Attention' && (
+                {item.id === 'needs_attention' && (
                   <AlertCircle size={15} aria-hidden="true" />
                 )}
-                {item === 'All Deals' && (
+                {item.id === 'all_deals' && (
                   <SlidersHorizontal size={15} aria-hidden="true" />
                 )}
-                {item === 'My Deals' && (
+                {item.id === 'my_deals' && (
                   <CircleUserRound size={15} aria-hidden="true" />
                 )}
-                {item === 'Updated Today' && (
+                {item.id === 'updated_today' && (
                   <Clock3 size={15} aria-hidden="true" />
                 )}
-                {item}
-                {item === 'Needs Attention' && (
+                {item.label}
+                {item.id === 'needs_attention' && (
                   <span className="tab-count">
-                    {
-                      SAMPLE_DEALS.filter(
-                        (deal) =>
-                          deal.owner === CURRENT_USER &&
-                          !isClosed(deal.stage) &&
-                          isDueTodayOrOverdue(deal),
-                      ).length
-                    }
+                    {metrics.currentUserNeedsAttentionCount.toLocaleString()}
                   </span>
                 )}
               </button>
@@ -687,7 +480,7 @@ export default function PipelineWorkspace() {
           </div>
           <div className="workspace-status-note">
             <span className="sample-indicator" />
-            Sample records · saves are illustrative
+            Generated sample data · saves not connected
           </div>
         </div>
 
@@ -707,9 +500,6 @@ export default function PipelineWorkspace() {
           >
             <span className="sr-only">Filter by stage</span>
             <select
-              className={
-                stageFilter !== 'all' ? 'has-active-filter' : undefined
-              }
               value={stageFilter}
               onChange={(event) =>
                 setStageFilter(event.target.value as StageFilter)
@@ -717,9 +507,9 @@ export default function PipelineWorkspace() {
             >
               <option value="all">All stages</option>
               <option value="open">Open deals</option>
-              {PIPELINE_STAGES.map((stage) => (
-                <option key={stage} value={stage}>
-                  {stage}
+              {DEAL_STAGES.map((stage) => (
+                <option key={stage.id} value={stage.id}>
+                  {stage.label}
                 </option>
               ))}
             </select>
@@ -728,26 +518,23 @@ export default function PipelineWorkspace() {
           <label
             className={`filter-select${ownerFilter !== 'all' ? ' is-filtered' : ''}`}
             title={
-              view === 'Needs Attention'
-                ? `Needs Attention is scoped to ${CURRENT_USER}. Switch to All Deals to filter by owner.`
+              view === 'needs_attention'
+                ? 'Needs Attention is scoped to the current user. Switch to All Deals to filter by owner.'
                 : undefined
             }
           >
             <span className="sr-only">Filter by owner</span>
             <select
-              className={
-                ownerFilter !== 'all' ? 'has-active-filter' : undefined
-              }
               value={ownerFilter}
-              disabled={view === 'Needs Attention'}
+              disabled={view === 'needs_attention'}
               onChange={(event) => handleOwnerChange(event.target.value)}
             >
               <option value="all">
-                {view === 'Needs Attention' ? 'My deals only' : 'All owners'}
+                {view === 'needs_attention' ? 'My deals only' : 'All owners'}
               </option>
               {OWNERS.map((owner) => (
-                <option key={owner} value={owner}>
-                  {owner}
+                <option key={owner.id} value={owner.id}>
+                  {owner.name}
                 </option>
               ))}
             </select>
@@ -758,9 +545,6 @@ export default function PipelineWorkspace() {
           >
             <span className="sr-only">Filter by follow-up</span>
             <select
-              className={
-                followUpFilter !== 'all' ? 'has-active-filter' : undefined
-              }
               value={followUpFilter}
               onChange={(event) =>
                 setFollowUpFilter(event.target.value as FollowUpFilter)
@@ -768,7 +552,7 @@ export default function PipelineWorkspace() {
             >
               <option value="all">Any follow-up</option>
               <option value="overdue">Overdue</option>
-              <option value="today">Due today</option>
+              <option value="due_today">Due today</option>
               <option value="upcoming">Upcoming</option>
               <option value="none">No follow-up</option>
             </select>
@@ -779,12 +563,9 @@ export default function PipelineWorkspace() {
           >
             <span className="sr-only">Filter by last updated</span>
             <select
-              className={
-                updatedFilter !== 'all' ? 'has-active-filter' : undefined
-              }
               value={updatedFilter}
               onChange={(event) =>
-                setUpdatedFilter(event.target.value as UpdatedFilter)
+                setUpdatedFilter(event.target.value as LastUpdatedFilter)
               }
             >
               <option value="all">Last updated</option>
@@ -799,14 +580,16 @@ export default function PipelineWorkspace() {
             <span className="sr-only">Sort deals</span>
             <select
               value={sortOrder}
-              onChange={(event) => changeSort(event.target.value as SortOrder)}
+              onChange={(event) =>
+                changeSort(event.target.value as DealSortOrder)
+              }
             >
-              <option value="attention-priority">Attention priority</option>
-              <option value="updated-desc">Recently updated</option>
-              <option value="updated-asc">Least recently updated</option>
-              <option value="value-desc">Value: high to low</option>
-              <option value="value-asc">Value: low to high</option>
-              <option value="name-asc">Company: A to Z</option>
+              <option value="attention_priority">Attention priority</option>
+              <option value="updated_desc">Recently updated</option>
+              <option value="updated_asc">Least recently updated</option>
+              <option value="value_desc">Value: high to low</option>
+              <option value="value_asc">Value: low to high</option>
+              <option value="name_asc">Company: A to Z</option>
             </select>
             <ChevronDown size={14} aria-hidden="true" />
           </label>
@@ -822,24 +605,22 @@ export default function PipelineWorkspace() {
           )}
         </div>
 
-        <div className="table-meta-row">
+        <div className="table-meta-row" aria-live="polite">
           <p>
-            <strong>{visibleDeals.length}</strong>{' '}
-            {visibleDeals.length === 1 ? 'deal' : 'deals'}
+            <strong>{matchingDeals.length.toLocaleString()}</strong>{' '}
+            {matchingDeals.length === 1 ? 'deal' : 'deals'}
             <span className="meta-divider">·</span>
-            {view === 'Needs Attention'
-              ? `Open deals due or overdue · ${CURRENT_USER}`
-              : view}
+            {view === 'needs_attention'
+              ? `My open deals due or overdue · ${OWNERS[0].name}`
+              : VIEWS.find((item) => item.id === view)?.label}
           </p>
-          <button
+          <span
             className="table-help"
-            type="button"
-            title="These records are illustrative and do not persist changes"
-            aria-label="About sample deal data"
+            title="These records are locally generated"
           >
             <CircleHelp size={15} aria-hidden="true" />
-            Sample workspace
-          </button>
+            Generated dataset
+          </span>
         </div>
 
         <BulkActionBar
@@ -848,7 +629,7 @@ export default function PipelineWorkspace() {
         />
 
         <div className="table-scroll-region">
-          {visibleDeals.length === 0 ? (
+          {displayedDeals.length === 0 ? (
             <EmptyState />
           ) : (
             <table className="deal-table">
@@ -857,9 +638,9 @@ export default function PipelineWorkspace() {
                   <th className="checkbox-column">
                     <input
                       type="checkbox"
-                      aria-label="Select all matching sample deals"
-                      checked={allVisibleSelected}
-                      onChange={toggleVisibleDeals}
+                      aria-label={`Select all ${displayedDeals.length} displayed deals`}
+                      checked={allDisplayedSelected}
+                      onChange={toggleDisplayedDeals}
                     />
                   </th>
                   <th className="deal-column">Deal / Company</th>
@@ -872,10 +653,8 @@ export default function PipelineWorkspace() {
                 </tr>
               </thead>
               <tbody>
-                {visibleDeals.map((deal) => {
-                  const ownerIndex = OWNERS.findIndex(
-                    (owner) => owner === deal.owner,
-                  );
+                {displayedDeals.map((deal) => {
+                  const owner = getOwner(deal.ownerId);
                   return (
                     <tr
                       className={selectedIds.has(deal.id) ? 'is-selected' : ''}
@@ -895,38 +674,54 @@ export default function PipelineWorkspace() {
                       </td>
                       <td>
                         <span
-                          className={`stage-badge ${stageClass(deal.stage)}`}
+                          className="stage-badge"
+                          style={stageStyle(deal.stage)}
                         >
-                          {deal.stage}
+                          {DEAL_STAGE_BY_ID.get(deal.stage)?.label}
                         </span>
                       </td>
                       <td className="numeric-column value-cell">
-                        {formatCurrency(deal.value)}
+                        {formatUsd(deal.value)}
                       </td>
                       <td>
                         <span className="owner-cell">
                           <span
-                            className={`owner-avatar owner-avatar-${ownerIndex}`}
+                            className="owner-avatar"
+                            style={{ backgroundColor: owner?.color }}
                             aria-hidden="true"
                           >
-                            {deal.owner
-                              .split(' ')
-                              .map((part) => part[0])
-                              .join('')}
+                            {owner?.initials ?? deal.ownerId}
                           </span>
-                          {deal.owner}
+                          {owner?.name ?? deal.ownerId}
                         </span>
                       </td>
                       <td>
-                        <FollowUpCell deal={deal} />
+                        <FollowUpCell
+                          deal={deal}
+                          referenceTimestamp={INITIAL_REFERENCE_TIMESTAMP}
+                        />
                       </td>
                       <td>
-                        <span className="date-cell">
-                          {formatRelativeDate(deal.updatedAt)}
+                        <span
+                          className="date-cell"
+                          title={new Intl.DateTimeFormat('en-US', {
+                            year: 'numeric',
+                            month: 'long',
+                            day: 'numeric',
+                          }).format(deal.updatedAt)}
+                        >
+                          {isUpdatedToday(deal, INITIAL_REFERENCE_TIMESTAMP)
+                            ? 'Today'
+                            : getLocalCalendarDayDifference(
+                                  deal.updatedAt,
+                                  INITIAL_REFERENCE_TIMESTAMP,
+                                ) === -1
+                              ? 'Yesterday'
+                              : formatShortDate(deal.updatedAt)}
                         </span>
                       </td>
                       <td>
-                        <StatusIndicator status={deal.saveStatus} />
+                        <StatusIndicator />
                       </td>
                     </tr>
                   );
@@ -937,9 +732,12 @@ export default function PipelineWorkspace() {
         </div>
 
         <div className="workspace-footer">
-          <span>
-            Illustrative records and save states · no live collaboration
-          </span>
+          {matchingDeals.length > MAX_RENDERED_DEALS
+            ? `Showing the first ${MAX_RENDERED_DEALS} of ${matchingDeals.length.toLocaleString()} matching deals — virtualization pending.`
+            : `Showing all ${matchingDeals.length.toLocaleString()} matching deals.`}
+          <span className="footer-separator">·</span>
+          Records are generated locally; saves and collaboration are not
+          connected.
         </div>
       </section>
     </>

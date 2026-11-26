@@ -55,10 +55,12 @@ The following are product decisions for this project, not externally mandated as
 - The default landing view is the simulated current user's open deals with due or overdue follow-ups.
 - Won and Lost deals are excluded from attention views.
 - Currency is USD throughout the workspace; no currency conversion or switching is planned.
-- Needs Attention defaults to Attention Priority: overdue first, then earlier follow-up dates, higher deal values, and stable deal IDs. Other views default to Recently Updated unless the user has chosen a sort for that view.
+- Needs Attention defaults to Attention Priority: overdue first, due today next, then earlier follow-up timestamps, higher deal values, and stable deal IDs. Records without follow-ups sort after scheduled follow-ups. Other views default to Recently Updated unless the user has chosen a sort for that view.
 - Needs Attention's owner scope is the simulated current user. The owner filter is unavailable in this view; users can switch to All Deals to filter another owner.
 - Follow-up labels are relative to browser-local calendar days. Due dates retain their exact date in a tooltip or accessible name; closed deals do not display follow-up urgency.
 - Clearing filters removes user-applied filters without changing the selected view.
+- The domain/data foundation uses stable stage IDs, owner IDs, epoch-millisecond timestamps, integer USD values, and versioned deals. A seeded generator creates 50,000 records by default and supports configurable size, seed, and reference time.
+- Until virtualization is implemented, the UI computes filters, sorting, counts, and metrics against the complete generated dataset but renders at most 100 matching rows with an explicit notice.
 
 ### Daily prioritization
 

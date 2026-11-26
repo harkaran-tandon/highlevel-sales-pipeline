@@ -514,52 +514,6 @@ select:disabled {
   filter: brightness(0.92);
 }
 
-.stage-new-lead {
-  --stage-text: #475569;
-  --stage-bg: #f1f5f9;
-  --stage-bar: #94a3b8;
-}
-
-.stage-contacted {
-  --stage-text: #1d4ed8;
-  --stage-bg: #eff6ff;
-  --stage-bar: #60a5fa;
-}
-
-.stage-demo-done {
-  --stage-text: #6d28d9;
-  --stage-bg: #f5f3ff;
-  --stage-bar: #a78bfa;
-}
-
-.stage-proposal-sent {
-  --stage-text: #a16207;
-  --stage-bg: #fefce8;
-  --stage-bar: #facc15;
-}
-
-.stage-negotiation {
-  --stage-text: #c2410c;
-  --stage-bg: #fff7ed;
-  --stage-bar: #fb923c;
-}
-
-.stage-won {
-  --stage-text: #15803d;
-  --stage-bg: #f0fdf4;
-  --stage-bar: #4ade80;
-}
-
-.stage-lost {
-  --stage-text: #b91c1c;
-  --stage-bg: #fef2f2;
-  --stage-bar: #f87171;
-}
-
-.stage-segment {
-  background: var(--stage-bar);
-}
-
 .stage-legend {
   margin-top: 11px;
   display: flex;
@@ -1082,37 +1036,8 @@ select:disabled {
 .owner-avatar {
   width: 22px;
   height: 22px;
+  color: #334155;
   font-size: 8px;
-}
-
-.owner-avatar-0 {
-  background: #e8edff;
-  color: #4559a8;
-}
-
-.owner-avatar-1 {
-  background: #e8f5ee;
-  color: #23734b;
-}
-
-.owner-avatar-2 {
-  background: #fff0e8;
-  color: #b44f21;
-}
-
-.owner-avatar-3 {
-  background: #f3eafd;
-  color: #7441a6;
-}
-
-.owner-avatar-4 {
-  background: #e5f4f7;
-  color: #1e7182;
-}
-
-.owner-avatar-5 {
-  background: #fff2d6;
-  color: #986a0d;
 }
 
 .date-cell {
@@ -1144,25 +1069,7 @@ select:disabled {
   gap: 5px;
   font-size: 10px;
   font-weight: 540;
-}
-
-.status-saved {
-  color: #15803d;
-}
-
-.status-saving {
-  color: #a16207;
-}
-
-.status-failed {
-  color: #b91c1c;
-}
-
-.status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #eab308;
+  color: #64748b;
 }
 
 .empty-state {

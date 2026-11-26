@@ -15,6 +15,18 @@ Items remain unchecked until the complete behavior is implemented and validated.
 - [ ] Show a compact stage overview alongside the primary table; do not add a separate Kanban view.
 - [ ] Make individual and bulk workflows understandable and efficient.
 
+## Phase 4 data foundation
+
+- [x] Define strict Deal, DealStage, and Owner models without derived or transient UI state.
+- [x] Define shared ordered stage metadata with labels, colors, and open/closed status.
+- [x] Generate exactly 50,000 deterministic deals by default, with 20 owners and the specified stage distribution.
+- [x] Support configurable size, seed, and reference timestamp while preserving exact requested totals.
+- [x] Validate unique IDs, valid owner references, valid timestamp ordering, whole-dollar values, and initial version 1.
+- [x] Centralize and test date classification, filtering, sorting, human-readable follow-up labels, and full-dataset metrics.
+- [x] Connect the generated dataset to metrics, distribution, views, filters, and sorting.
+- [x] Cap rendered table rows at 100 and disclose the matching count and pending virtualization.
+- [ ] Implement virtualization for large result sets.
+
 ## Performance
 
 - [ ] Load and operate on 50,000 deals, including stages with 10,000 deals.

@@ -7,14 +7,11 @@ import {
   UserRound,
 } from 'lucide-react';
 import PipelineWorkspace from '@/features/pipeline/PipelineWorkspace';
-import { CURRENT_USER, SAMPLE_DEALS } from '@/features/pipeline/sampleDeals';
+import { INITIAL_DEALS } from '@/features/pipeline/data/initialDeals';
+import { OWNERS } from '@/features/pipeline/data/owners';
+import { CURRENT_USER_ID } from '@/features/pipeline/constants';
 
-function initials(name: string): string {
-  return name
-    .split(' ')
-    .map((part) => part[0])
-    .join('');
-}
+const currentUser = OWNERS.find((owner) => owner.id === CURRENT_USER_ID);
 
 export default function App() {
   return (
@@ -60,9 +57,9 @@ export default function App() {
           <span className="header-divider" aria-hidden="true" />
           <div className="current-user">
             <span className="user-avatar" aria-hidden="true">
-              {initials(CURRENT_USER)}
+              {currentUser?.initials}
             </span>
-            <span className="current-user-name">{CURRENT_USER}</span>
+            <span className="current-user-name">{currentUser?.name}</span>
             <UserRound
               className="user-menu-indicator"
               size={14}
@@ -88,10 +85,10 @@ export default function App() {
           <div className="heading-context">
             <span className="sample-pill">
               <span className="sample-pill-dot" />
-              Phase 3 preview
+              Generated sample data
             </span>
             <span className="heading-record-count">
-              {SAMPLE_DEALS.length} sample opportunities
+              {INITIAL_DEALS.length.toLocaleString()} generated deals
             </span>
           </div>
         </div>
@@ -101,7 +98,7 @@ export default function App() {
         <footer className="page-footer">
           <span>Opportunities Workspace</span>
           <span className="footer-dot" />
-          <span>UI foundation · sample records only</span>
+          <span>Local data · USD</span>
           <span className="footer-command">
             <Command size={12} aria-hidden="true" />
             Designed for focused work
