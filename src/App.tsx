@@ -11,13 +11,28 @@ import {
 import PipelineWorkspace, {
   type PipelineWorkspaceHandle,
 } from '@/features/pipeline/PipelineWorkspace';
-import { INITIAL_DEALS } from '@/features/pipeline/data/initialDeals';
+import {
+  INITIAL_DEALS,
+  INITIAL_REFERENCE_TIMESTAMP,
+} from '@/features/pipeline/data/initialDeals';
 import { OWNERS } from '@/features/pipeline/data/owners';
 import { CURRENT_USER_ID } from '@/features/pipeline/constants';
 import SimulatorPanel from '@/features/pipeline/components/SimulatorPanel';
 import KeyboardShortcutsDialog from '@/features/pipeline/components/KeyboardShortcutsDialog';
-import { pipelineSimulator } from '@/features/pipeline/api/pipelineSimulation';
 import { pipelineStore } from '@/features/pipeline/state/pipelineStore';
+import {
+  fakePipelineApi,
+  pipelineSimulator,
+} from '@/features/pipeline/api/pipelineSimulation';
+import { pipelinePersistence } from '@/features/pipeline/persistence/pipelineRepository';
+import {
+  DATASET_GENERATOR_VERSION,
+  PERSISTENCE_SCHEMA_VERSION,
+} from '@/features/pipeline/persistence/persistenceTypes';
+import {
+  DEFAULT_DATASET_SIZE,
+  DEFAULT_RANDOM_SEED,
+} from '@/features/pipeline/constants';
 
 const currentUser = OWNERS.find((owner) => owner.id === CURRENT_USER_ID);
 
@@ -33,6 +48,10 @@ function isEditableTarget(target: EventTarget | null): boolean {
 export default function App() {
   const [simulatorOpen, setSimulatorOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [initialized, setInitialized] = useState(false);
+  const [initializationError, setInitializationError] = useState<string | null>(
+    null,
+  );
   const simulatorButtonRef = useRef<HTMLButtonElement>(null);
   const shortcutsButtonRef = useRef<HTMLButtonElement>(null);
   const workspaceRef = useRef<PipelineWorkspaceHandle>(null);
@@ -112,14 +131,96 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleWorkspaceShortcut);
   }, []);
 
-  useEffect(() => {
+  async function resetDemoData(): Promise<void> {
+    pipelineSimulator.stop();
+    pipelineStore.getState().disconnect();
+    await fakePipelineApi.resetPersistentDemo(INITIAL_DEALS, {
+      schemaVersion: PERSISTENCE_SCHEMA_VERSION,
+      generatorVersion: DATASET_GENERATOR_VERSION,
+      seed: DEFAULT_RANDOM_SEED,
+      referenceTimestamp: INITIAL_REFERENCE_TIMESTAMP,
+      datasetSize: DEFAULT_DATASET_SIZE,
+      sessionGeneration: 1,
+    });
+    pipelineStore.getState().reinitializeFromApi();
+    pipelineSimulator.resetDefaults();
     pipelineSimulator.start();
     pipelineStore.getState().connect();
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const stored = await fakePipelineApi.initializePersistence(
+          INITIAL_DEALS,
+          {
+            schemaVersion: PERSISTENCE_SCHEMA_VERSION,
+            generatorVersion: DATASET_GENERATOR_VERSION,
+            seed: DEFAULT_RANDOM_SEED,
+            referenceTimestamp: INITIAL_REFERENCE_TIMESTAMP,
+            datasetSize: DEFAULT_DATASET_SIZE,
+            sessionGeneration: 1,
+          },
+        );
+        if (stored?.simulatorSettings) {
+          pipelineSimulator.restoreSettings(stored.simulatorSettings);
+        }
+        pipelineStore.getState().reinitializeFromApi();
+        if (stored?.clientState) {
+          pipelineStore.getState().restoreRecoveryState(stored.clientState);
+        }
+        pipelineSimulator.start();
+        pipelineStore.getState().connect();
+        if (!cancelled) setInitialized(true);
+      } catch (error) {
+        if (!cancelled) {
+          setInitializationError(
+            error instanceof Error
+              ? error.message
+              : 'Persistent storage could not be initialized.',
+          );
+        }
+      }
+    })();
     return () => {
+      cancelled = true;
       pipelineSimulator.stop();
       pipelineStore.getState().disconnect();
     };
   }, []);
+
+  useEffect(() => {
+    if (!initialized) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = pipelineStore.subscribe((state) => {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(() => {
+        const operation = state.bulkOperation;
+        const serializedBulk = operation
+          ? {
+              ...operation,
+              batches: [...operation.batches.entries()],
+              recordPositions: [...operation.recordPositions.entries()],
+            }
+          : null;
+        void pipelinePersistence
+          .persistClientState({
+            pendingIntentions: Object.fromEntries(state.pendingIntentions),
+            mutationStates: Object.fromEntries(state.mutationStates),
+            operationMetadata: Object.fromEntries(state.operationMetadata),
+            undoHistory: state.undoHistory,
+            bulkOperation: serializedBulk,
+            savedAt: Date.now(),
+          })
+          .catch(() => undefined);
+      }, 100);
+    });
+    return () => {
+      if (timer !== undefined) clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [initialized]);
 
   const collaborationStatus =
     connectionStatus === 'offline'
@@ -129,6 +230,47 @@ export default function App() {
         : connectionStatus === 'error'
           ? 'Synchronization needs attention'
           : `Live updates · simulated${simulatorSnapshot.automaticTeammateActivityEnabled ? '' : ' · teammate activity paused'}`;
+
+  if (!initialized) {
+    return (
+      <main className="initialization-screen" aria-busy={!initializationError}>
+        {initializationError ? (
+          <section className="initialization-card" role="alert">
+            <h1>Persistent demo data unavailable</h1>
+            <p>{initializationError}</p>
+            <div className="initialization-actions">
+              <button
+                className="button button-secondary"
+                type="button"
+                onClick={() => window.location.reload()}
+              >
+                Retry storage
+              </button>
+              <button
+                className="button button-primary"
+                type="button"
+                onClick={() => {
+                  fakePipelineApi.disablePersistence();
+                  setInitializationError(null);
+                  pipelineStore.getState().reinitializeFromApi();
+                  pipelineSimulator.start();
+                  pipelineStore.getState().connect();
+                  setInitialized(true);
+                }}
+              >
+                Continue temporarily
+              </button>
+            </div>
+          </section>
+        ) : (
+          <section className="initialization-card" aria-live="polite">
+            <h1>Opening Opportunities Workspace</h1>
+            <p>Restoring simulated demo data and recovery state...</p>
+          </section>
+        )}
+      </main>
+    );
+  }
 
   return (
     <div className="app-shell">
@@ -208,7 +350,12 @@ export default function App() {
         </div>
       </header>
 
-      {simulatorOpen && <SimulatorPanel onClose={closeSimulator} />}
+      {simulatorOpen && (
+        <SimulatorPanel
+          onClose={closeSimulator}
+          onResetDemoData={resetDemoData}
+        />
+      )}
       {shortcutsOpen && <KeyboardShortcutsDialog onClose={closeShortcuts} />}
 
       <main className="main-content">

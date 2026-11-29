@@ -2410,3 +2410,44 @@ select:disabled {
     transition-duration: 0.01ms !important;
   }
 }
+/* Initialization and persistence recovery */
+.initialization-screen {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  background: var(--app-bg);
+  padding: 24px;
+}
+.initialization-card {
+  width: min(480px, 100%);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  padding: 24px;
+}
+.initialization-card h1 {
+  margin: 0 0 8px;
+  color: var(--text-primary);
+  font-size: 18px;
+}
+.initialization-card p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.initialization-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 18px;
+  flex-wrap: wrap;
+}
+.button-danger {
+  color: #b91c1c;
+  border-color: #fecaca;
+  background: #fff;
+}
+.button-danger:hover {
+  background: #fef2f2;
+}

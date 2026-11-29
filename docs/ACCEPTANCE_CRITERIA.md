@@ -120,3 +120,14 @@ Items remain unchecked until the complete behavior is implemented and validated.
 - [ ] Provide setup instructions and a one-command application startup.
 - [ ] Prepare a 1–2 page write-up covering UX decisions, rejected alternatives, failed saves, teammate updates, assumptions, limitations, and potential improvements.
 - [ ] Record a 2–3 minute product demonstration.
+
+## Phase 11.6 optional durability enhancements
+
+- [x] Persist authoritative changed deals and operation outcomes in native IndexedDB.
+- [x] Restore a matching baseline and changed authoritative versions after refresh.
+- [x] Restore client recovery state and simulator configuration.
+- [x] Surface incompatible or unavailable storage and provide temporary in-memory mode.
+- [x] Add deterministic bulk lost-response simulation with uncertain outcomes and same-ID reconciliation.
+- [x] Add Reset Demo Data with confirmation and baseline/history reset behavior.
+- [x] Add injectable persistence and deterministic restoration/reset/lost-response regression tests.
+- [ ] Independently verify cross-browser IndexedDB behavior and assistive-technology compatibility.

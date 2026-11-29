@@ -629,6 +629,50 @@ describe('FakePipelineApi batch stage updates', () => {
     });
   });
 
+  it('drops a successful bulk batch response and reconciles it without another commit', async () => {
+    const api = createApi(batchDeals);
+    api.armDropNextBulkResponse();
+
+    const result = await api.updateDealStages([
+      request({
+        operationId: 'lost-batch-1',
+        dealId: 'OP-BATCH-1',
+      }),
+      request({
+        operationId: 'lost-batch-2',
+        dealId: 'OP-BATCH-2',
+      }),
+    ]);
+
+    expect(result).toEqual([
+      expect.objectContaining({
+        type: 'uncertain_outcome',
+        dealId: 'OP-BATCH-1',
+      }),
+      expect.objectContaining({
+        type: 'uncertain_outcome',
+        dealId: 'OP-BATCH-2',
+      }),
+    ]);
+    expect(api.getDeal('OP-BATCH-1')?.version).toBe(2);
+    expect(api.getDeal('OP-BATCH-2')?.version).toBe(2);
+    expect(api.getSimulatorControls().dropNextBulkResponseArmed).toBe(false);
+
+    const replay = await api.updateDealStages([
+      request({
+        operationId: 'lost-batch-1',
+        dealId: 'OP-BATCH-1',
+      }),
+      request({
+        operationId: 'lost-batch-2',
+        dealId: 'OP-BATCH-2',
+      }),
+    ]);
+    expect(replay.map((item) => item.type)).toEqual(['success', 'success']);
+    expect(api.getDeal('OP-BATCH-1')?.version).toBe(2);
+    expect(api.getDeal('OP-BATCH-2')?.version).toBe(2);
+  });
+
   it('fails all uncommitted records offline and rejects oversized batches', async () => {
     const api = createApi(batchDeals);
     api.setNetworkSettings({

@@ -11,7 +11,11 @@ export interface StageUpdateRequest {
 export const MAX_STAGE_UPDATE_BATCH_SIZE = 200;
 
 export type NetworkFailureReason =
-  'offline' | 'offline_during_request' | 'simulated_failure' | 'random_failure';
+  | 'offline'
+  | 'offline_during_request'
+  | 'simulated_failure'
+  | 'random_failure'
+  | 'storage_failure';
 
 export type InvalidRequestReason =
   | 'missing_operation_id'
@@ -56,10 +60,14 @@ export type StageUpdateResult =
       reason: InvalidRequestReason;
     };
 
-export type BatchStageUpdateResult = Exclude<
-  StageUpdateResult,
-  { type: 'uncertain_outcome' }
->;
+export type BatchStageUpdateResult =
+  | Exclude<StageUpdateResult, { type: 'uncertain_outcome' }>
+  | {
+      type: 'uncertain_outcome';
+      operationId: string;
+      dealId: string;
+      retryable: true;
+    };
 
 export type DealChangeSource = 'local-user' | 'teammate';
 
@@ -86,6 +94,7 @@ export interface SimulatorControlsSnapshot {
   failNextSaveArmed: boolean;
   conflictNextSaveArmed: boolean;
   dropNextSaveResponseArmed: boolean;
+  dropNextBulkResponseArmed: boolean;
 }
 
 export interface TeammateUpdate {

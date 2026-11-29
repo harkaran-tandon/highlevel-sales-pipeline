@@ -25,8 +25,8 @@ This register records why work was deferred, its product value, implementation c
 - **Value:** Demonstrates that a client timeout does not imply a failed server commit and prevents unsafe blind retries.
 - **Complexity:** Medium. The API must retain the successful result, the UI must not offer Revert, and retry/event reconciliation must avoid duplicate commits or Undo entries.
 - **Risks:** Treating uncertainty as failure could issue a second logical save; expiring the remembered result too soon could defeat replay safety.
-- **Decision:** Add a deterministic one-shot control for individual successful saves. It emits `uncertain_outcome`, pins the original result until same-ID replay or acknowledgment of a matching operation event, and can be resolved by that event. Bulk response dropping remains deferred because the batch API has no selected-response transport-failure model.
-- **Status:** Individual path implemented and tested; bulk path intentionally deferred.
+- **Decision:** Add deterministic one-shot controls for individual and bulk successful saves. Individual outcomes emit `uncertain_outcome`; bulk outcomes expose per-record uncertain results and reconcile through same-ID replay. Bulk replay does not create new operation IDs or commits.
+- **Status:** Individual and bulk paths implemented and tested; bulk lost-response browser reconciliation was verified in the integrated browser.
 
 ## Idempotency retention
 
@@ -44,7 +44,7 @@ This register records why work was deferred, its product value, implementation c
 - **Complexity:** High without a real backend; client-only persistence would need coordinated persistence of server records, versions, mutation history, and recovery state.
 - **Risks:** Restoring client state without the matching authoritative version could show unsaved or stale data as committed.
 - **Decision:** Keep persistence deferred until there is a durable authoritative source and a complete recovery contract. Do not persist only the client store.
-- **Status:** Deferred; refresh resets simulated server state by design.
+- **Status:** Implemented for authoritative changed records, operation outcomes, client recovery state, simulator settings and bulk recovery snapshots using native IndexedDB. Refresh persistence is explicitly unavailable in temporary mode; incompatibility and reset behavior are documented in [PERSISTENCE_RECOVERY.md](./PERSISTENCE_RECOVERY.md).
 
 ## Cross-tab synchronization
 
@@ -53,7 +53,7 @@ This register records why work was deferred, its product value, implementation c
 - **Complexity:** High if correctness is required; message delivery, ordering, reconnect, and authoritative version checks need a common source of truth.
 - **Risks:** `BroadcastChannel` alone can mirror stale snapshots and imply collaboration or concurrency guarantees that do not exist.
 - **Decision:** Do not add client-only cross-tab synchronization. Revisit with shared authoritative state or a real service.
-- **Status:** Deferred; teammate simulation is limited to one in-page instance.
+- **Status:** Deferred; teammate simulation is limited to one in-page instance. Native IndexedDB is browser-local, and independent tabs are not synchronized or presented as collaborative writers.
 
 ## Full assistive-technology validation
 

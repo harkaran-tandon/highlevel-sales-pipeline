@@ -289,7 +289,7 @@ export default function BulkOperationPanel() {
             <span>
               {running
                 ? `${processed.toLocaleString()} of ${total.toLocaleString()} settled · ${processing.toLocaleString()} processing · ${percent}%`
-                : `${counts.succeeded.toLocaleString()} updated · ${counts.failed.toLocaleString()} failed · ${counts.conflict.toLocaleString()} conflicts · ${counts.skipped.toLocaleString()} skipped · ${counts.invalid.toLocaleString()} invalid · ${counts.not_processed.toLocaleString()} not started`}
+                : `${counts.succeeded.toLocaleString()} updated · ${counts.failed.toLocaleString()} failed · ${counts.conflict.toLocaleString()} conflicts · ${counts.skipped.toLocaleString()} skipped · ${counts.invalid.toLocaleString()} invalid · ${counts.uncertain.toLocaleString()} uncertain · ${counts.not_processed.toLocaleString()} not started`}
             </span>
           </div>
           {running && (
@@ -351,6 +351,15 @@ export default function BulkOperationPanel() {
               onClick={() => void pipelineStore.getState().retryBulkFailures()}
             >
               Retry {counts.failed.toLocaleString()} failed
+            </button>
+          )}
+          {counts.uncertain > 0 && !running && (
+            <button
+              className="button button-secondary"
+              type="button"
+              onClick={() => void pipelineStore.getState().retryBulkUncertain()}
+            >
+              Reconcile {counts.uncertain.toLocaleString()} uncertain
             </button>
           )}
           {counts.conflict + operation.undoCounts.conflict > 0 && !running && (

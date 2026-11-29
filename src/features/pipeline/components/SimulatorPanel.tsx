@@ -6,13 +6,17 @@ import type { NetworkSimulationSettings } from '../api/apiTypes';
 
 interface SimulatorPanelProps {
   onClose: () => void;
+  onResetDemoData?: () => Promise<void>;
 }
 
 function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Unable to update settings.';
 }
 
-export default function SimulatorPanel({ onClose }: SimulatorPanelProps) {
+export default function SimulatorPanel({
+  onClose,
+  onResetDemoData,
+}: SimulatorPanelProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const snapshot = useSyncExternalStore(
@@ -399,6 +403,16 @@ export default function SimulatorPanel({ onClose }: SimulatorPanelProps) {
                 <span className="simulator-armed">Armed</span>
               )}
             </button>
+            <button
+              className="button button-secondary"
+              type="button"
+              onClick={() => pipelineSimulator.armDropNextBulkResponse()}
+            >
+              Drop next bulk batch response
+              {snapshot.dropNextBulkResponseArmed && (
+                <span className="simulator-armed">Armed</span>
+              )}
+            </button>
           </div>
           <p className="simulator-help">
             Fail-next and conflict controls affect the next eligible table save.
@@ -428,6 +442,24 @@ export default function SimulatorPanel({ onClose }: SimulatorPanelProps) {
             <RotateCcw size={14} aria-hidden="true" />
             Reset defaults
           </button>
+          {onResetDemoData && (
+            <button
+              className="button button-danger"
+              type="button"
+              onClick={() => {
+                if (
+                  window.confirm(
+                    'Reset demo data? Saved deals, operation history and bulk recovery state will be removed.',
+                  )
+                ) {
+                  void onResetDemoData();
+                }
+              }}
+            >
+              <RotateCcw size={14} aria-hidden="true" />
+              Reset demo data
+            </button>
+          )}
         </footer>
       </div>
     </dialog>

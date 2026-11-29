@@ -139,13 +139,13 @@ Favor simple, domain-specific modules over premature abstraction. Keep component
 
 ## Validation and honest reporting
 
-Run relevant lint, type, build, and test validation after implementation changes. Add meaningful tests for business logic, mutation outcomes, concurrency, bulk partial failures, and keyboard workflows. Document trade-offs and limitations; do not describe planned behavior as implemented. Current limitations include persistence, full assistive-technology validation, and real network transport; teammate synchronization remains an in-memory simulation.
+Run relevant lint, type, build, and test validation after implementation changes. Add meaningful tests for business logic, mutation outcomes, concurrency, bulk partial failures, and keyboard workflows. Document trade-offs and limitations; do not describe planned behavior as implemented. Current limitations include full assistive-technology validation and real network transport; teammate synchronization remains an in-memory simulation.
 
 ### Phase 11.1 deferred-work decisions
 
-- Refresh persistence remains deferred because the fake API's authoritative records and versions are in memory. Persisting only client view or mutation state would restore an inconsistent, success-shaped snapshot; durable recovery needs a shared authoritative service or a deliberately designed complete persistence boundary.
+- Refresh persistence is implemented locally with IndexedDB for authoritative changed deals, operation outcomes, client recovery state, bulk snapshots and simulator settings. It remains browser-local rather than a production durable service.
 - Cross-tab synchronization remains deferred because tabs do not share an authoritative server. `BroadcastChannel` alone could copy stale client snapshots without atomic version checks and would falsely imply production collaboration.
-- A broader bulk lost-response simulator remains deferred. Batch API semantics currently return per-record outcomes and do not have a transport boundary that can lose selected responses after commit; the deterministic lost-response exercise is limited to individual saves and same-ID replay.
+- Bulk lost-response simulation is deterministic and evaluator-controlled. It retains successful authoritative commits and exposes uncertain per-record outcomes until same-ID replay reconciles them.
 - Full screen-reader/assistive-technology compatibility testing remains deferred to manual platform testing. Automated semantic/keyboard checks and integrated-browser smoke tests do not establish compatibility with actual assistive technologies.
 
 ### Phase 11.4 reliability audit
@@ -154,3 +154,13 @@ Run relevant lint, type, build, and test validation after implementation changes
 - Bulk resume transitions only the phase about to run from `not_processed` to `pending`. If resumed Undo is stopped, original move work remains `not_processed` and is eligible for a later resume.
 - Date-sensitive workspace state is refreshed at the next browser-local midnight and after a hidden tab becomes visible on a new local day. Calendar classification uses local calendar dates rather than elapsed 24-hour periods.
 - Real-latency bulk observations and the audit's remaining limitations are recorded in [ENGINEERING_AUDIT.md](./ENGINEERING_AUDIT.md). Browser measurements are local development evidence, not production throughput guarantees.
+
+### Phase 11.6 durable simulation and recovery
+
+- Native IndexedDB persists changed authoritative deals, successful operation outcomes, client recovery state, bulk snapshots, and stable simulator settings. The deterministic baseline is reconstructed from the stored seed and initialization timestamp.
+- Changed deals and operation outcomes are stored in the same read/write transaction boundary. Storage failure prevents a durable-success response rather than silently diverging authoritative state.
+- Startup validates schema and dataset metadata before restoring data and starts teammate activity only after restoration. Incompatible or unavailable storage offers retry or explicit temporary in-memory mode.
+- Restored client state is reconciled without replaying uncommitted mutations automatically. Bulk jobs remain immutable, and interrupted work is not restarted without user action.
+- The next-bulk-batch control returns uncertain outcomes for successful per-record commits. Same-ID replay recovers original success outcomes without another version increment.
+- Reset Demo Data stops simulation and synchronization, clears demo stores, regenerates the baseline, clears recovery history and restarts default settings.
+- Independent tabs are not synchronized. Persistent state does not imply cross-tab collaboration or production multi-user consistency.

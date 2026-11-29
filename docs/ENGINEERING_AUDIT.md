@@ -63,3 +63,11 @@ These are single local browser observations, not statistically representative pe
 - `npm audit --audit-level=high`: passed, zero vulnerabilities.
 - `git diff --check`: passed.
 - Production-preview browser smoke test: passed. Initial load showed the default Needs Attention view with zero selected rows; an unmatched search displayed the empty state and Clear Filters; at 390×844, the document had no horizontal overflow while the table scroller retained horizontal overflow for its columns.
+
+## Phase 11.6 durability and recovery
+
+- Native IndexedDB now persists changed authoritative deals, operation outcomes, client recovery state, bulk snapshots and simulator settings. The baseline is reconstructed from the stored seed and initialization timestamp.
+- Browser smoke testing verified a stage save surviving refresh, bulk lost-response uncertainty (179 uncertain records), successful reconciliation to zero uncertain records without duplicate versions, and Reset Demo Data restoring the 42,000 open-deal baseline with no bulk history.
+- The integrated browser also exercised an incompatible existing IndexedDB session, showing the explicit recovery screen; storage retry and temporary in-memory mode are available.
+- `npm test` now passes 120 tests across 7 files. The new persistence suite uses an injectable memory implementation; native browser persistence was smoke-tested in the integrated browser.
+- Persistent interrupted bulk recovery and native cross-tab locking are implemented only to the documented snapshot/recovery boundary. Independent browser tabs are not synchronized.

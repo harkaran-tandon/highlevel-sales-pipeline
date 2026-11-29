@@ -17,6 +17,16 @@ import type {
   StageUpdateResult,
   TeammateUpdate,
 } from './apiTypes';
+import type {
+  PipelinePersistence,
+  PersistedSession,
+  PersistenceMetadata,
+} from '../persistence/persistenceTypes';
+import {
+  DATASET_GENERATOR_VERSION,
+  PERSISTENCE_SCHEMA_VERSION,
+} from '../persistence/persistenceTypes';
+import { generateDeals } from '../data/generateDeals';
 
 type RandomSource = () => number;
 type Clock = () => number;
@@ -30,6 +40,7 @@ interface ApiOptions {
   sleep?: Sleep;
   maxRememberedOperations?: number;
   onListenerError?: (error: unknown) => void;
+  persistence?: PipelinePersistence;
 }
 
 interface OperationRecord {
@@ -77,7 +88,11 @@ export class FakePipelineApi {
   private failNextSaveArmed = false;
   private conflictNextSaveArmed = false;
   private dropNextSaveResponseArmed = false;
+  private dropNextBulkResponseArmed = false;
   private offlineEpoch = 0;
+  private persistence: PipelinePersistence | undefined;
+  private sessionGeneration = 1;
+  private generationChanged = false;
 
   constructor(
     initialDeals: readonly Deal[],
@@ -91,6 +106,7 @@ export class FakePipelineApi {
     this.random = options.random ?? Math.random;
     this.now = options.now ?? Date.now;
     this.sleep = options.sleep ?? defaultSleep;
+    this.persistence = options.persistence;
     this.maxRememberedOperations =
       options.maxRememberedOperations ?? DEFAULT_MAX_REMEMBERED_OPERATIONS;
     this.onListenerError =
@@ -128,6 +144,95 @@ export class FakePipelineApi {
     return deal ? cloneDeal(deal) : undefined;
   }
 
+  async initializePersistence(
+    _baselineDeals: readonly Deal[],
+    metadata: PersistenceMetadata,
+  ): Promise<PersistedSession | null> {
+    if (!this.persistence) return null;
+    let stored: PersistedSession | null;
+    try {
+      stored = await this.persistence.load();
+    } catch (error) {
+      throw new Error(
+        error instanceof Error
+          ? `Persistent storage could not be opened: ${error.message}`
+          : 'Persistent storage could not be opened.',
+        { cause: error },
+      );
+    }
+
+    if (!stored) {
+      await this.persistence.initialize(metadata);
+      return null;
+    }
+
+    if (
+      stored.metadata.schemaVersion !== PERSISTENCE_SCHEMA_VERSION ||
+      stored.metadata.generatorVersion !== DATASET_GENERATOR_VERSION ||
+      stored.metadata.seed !== metadata.seed ||
+      stored.metadata.datasetSize !== metadata.datasetSize
+    ) {
+      throw new Error(
+        'The stored demo session uses an incompatible or unsupported dataset. Reset Demo Data is required.',
+      );
+    }
+
+    const restoredBaseline = generateDeals({
+      size: stored.metadata.datasetSize,
+      seed: stored.metadata.seed,
+      referenceTimestamp: stored.metadata.referenceTimestamp,
+    });
+    this.records.clear();
+    this.dealIds.splice(0, this.dealIds.length);
+    for (const baseline of restoredBaseline) {
+      this.records.set(baseline.id, cloneDeal(baseline));
+      this.dealIds.push(baseline.id);
+    }
+    for (const changed of stored.changedDeals) {
+      if (!this.records.has(changed.id)) continue;
+      this.records.set(changed.id, cloneDeal(changed));
+    }
+    this.sessionGeneration = stored.metadata.sessionGeneration;
+    for (const operation of stored.operations) {
+      if (operation.result) {
+        this.operations.set(operation.operationId, {
+          fingerprint: operation.fingerprint,
+          successfulResult:
+            operation.result.type === 'success'
+              ? this.cloneSuccess(operation.result)
+              : undefined,
+          awaitingConfirmation: operation.awaitingConfirmation,
+        });
+      }
+    }
+    return stored;
+  }
+
+  async resetPersistentDemo(
+    baselineDeals: readonly Deal[],
+    metadata: PersistenceMetadata,
+  ): Promise<void> {
+    if (!this.persistence) return;
+    this.records.clear();
+    this.dealIds.splice(0, this.dealIds.length);
+    for (const deal of baselineDeals) {
+      this.records.set(deal.id, cloneDeal(deal));
+      this.dealIds.push(deal.id);
+    }
+    this.operations.clear();
+    this.offlineEpoch += 1;
+    this.resetSimulationControls();
+    await this.persistence.clear();
+    await this.persistence.initialize({
+      ...metadata,
+      sessionGeneration: metadata.sessionGeneration + 1,
+    });
+  }
+
+  disablePersistence(): void {
+    this.persistence = undefined;
+  }
+
   subscribe(listener: DealListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -139,6 +244,7 @@ export class FakePipelineApi {
       failNextSaveArmed: this.failNextSaveArmed,
       conflictNextSaveArmed: this.conflictNextSaveArmed,
       dropNextSaveResponseArmed: this.dropNextSaveResponseArmed,
+      dropNextBulkResponseArmed: this.dropNextBulkResponseArmed,
     };
   }
 
@@ -171,6 +277,11 @@ export class FakePipelineApi {
     this.emitControlsChanged();
   }
 
+  armDropNextBulkResponse(): void {
+    this.dropNextBulkResponseArmed = true;
+    this.emitControlsChanged();
+  }
+
   acknowledgeOperation(operationId: string): void {
     const operation = this.operations.get(operationId);
     if (!operation || !operation.awaitingConfirmation) return;
@@ -184,6 +295,7 @@ export class FakePipelineApi {
     this.failNextSaveArmed = false;
     this.conflictNextSaveArmed = false;
     this.dropNextSaveResponseArmed = false;
+    this.dropNextBulkResponseArmed = false;
     this.emitControlsChanged();
   }
 
@@ -417,6 +529,13 @@ export class FakePipelineApi {
         return;
       }
 
+      let dropResponse = false;
+      if (this.dropNextBulkResponseArmed) {
+        this.dropNextBulkResponseArmed = false;
+        dropResponse = true;
+        this.emitControlsChanged();
+      }
+
       for (const [freshIndex, entry] of fresh.entries()) {
         let result: BatchStageUpdateResult;
         try {
@@ -461,19 +580,26 @@ export class FakePipelineApi {
                   changed: false,
                 };
               } else {
-                const committed = this.commitStageChange(
+                const committed = await this.durableCommitStageChange(
                   latest,
                   entry.request.targetStage,
                   entry.request.actorId,
                   'local-user',
                   entry.request.operationId,
                 );
-                result = {
-                  type: 'success',
-                  operationId: entry.request.operationId,
-                  deal: cloneDeal(committed.deal),
-                  changed: true,
-                };
+                if ('type' in committed) {
+                  result = this.networkFailure(
+                    entry.request,
+                    'storage_failure',
+                  );
+                } else {
+                  result = {
+                    type: 'success',
+                    operationId: entry.request.operationId,
+                    deal: cloneDeal(committed.deal),
+                    changed: true,
+                  };
+                }
               }
             }
           }
@@ -484,6 +610,15 @@ export class FakePipelineApi {
 
         if (result.type === 'success') {
           entry.operation.successfulResult = this.cloneSuccess(result);
+          if (dropResponse) {
+            entry.operation.awaitingConfirmation = true;
+            result = {
+              type: 'uncertain_outcome',
+              operationId: result.operationId,
+              dealId: result.deal.id,
+              retryable: true,
+            };
+          }
         }
         entry.resolve(result);
       }
@@ -581,19 +716,85 @@ export class FakePipelineApi {
       };
     }
 
-    const committed = this.commitStageChange(
+    const committed = await this.durableCommitStageChange(
       latest,
       request.targetStage,
       request.actorId,
       'local-user',
       request.operationId,
     );
+    if ('type' in committed) {
+      return this.networkFailure(request, 'storage_failure');
+    }
     return {
       type: 'success',
       operationId: request.operationId,
       deal: cloneDeal(committed.deal),
       changed: true,
     };
+  }
+
+  private async durableCommitStageChange(
+    current: Deal,
+    targetStage: Deal['stage'],
+    actorId: string,
+    source: DealChangedEvent['source'],
+    operationId: string | null,
+  ): Promise<
+    { deal: Deal; event: DealChangedEvent } | { type: 'storage_failure' }
+  > {
+    const updatedDeal: Deal = {
+      ...current,
+      stage: targetStage,
+      updatedAt: this.now(),
+      updatedBy: actorId,
+      version: current.version + 1,
+    };
+    if (this.persistence) {
+      try {
+        const operation = operationId
+          ? {
+              operationId,
+              fingerprint: payloadFingerprint({
+                operationId,
+                dealId: current.id,
+                targetStage,
+                expectedVersion: current.version,
+                actorId,
+              }),
+              request: {
+                operationId,
+                dealId: current.id,
+                targetStage,
+                expectedVersion: current.version,
+                actorId,
+              },
+              result: {
+                type: 'success' as const,
+                operationId,
+                deal: cloneDeal(updatedDeal),
+                changed: true,
+              },
+              awaitingConfirmation: false,
+              updatedAt: updatedDeal.updatedAt,
+            }
+          : null;
+        await this.persistence.persistDeals(
+          [updatedDeal],
+          operation ? [operation] : [],
+        );
+      } catch {
+        return { type: 'storage_failure' };
+      }
+    }
+    const committed = this.commitStageChange(
+      current,
+      targetStage,
+      actorId,
+      source,
+      operationId,
+    );
+    return committed;
   }
 
   private commitStageChange(
@@ -622,6 +823,11 @@ export class FakePipelineApi {
       version: updatedDeal.version,
     };
     this.emit(event);
+    if (this.persistence) {
+      void this.persistence.persistDeals([updatedDeal], []).catch((error) => {
+        this.reportListenerError(error);
+      });
+    }
     return { deal: updatedDeal, event };
   }
 

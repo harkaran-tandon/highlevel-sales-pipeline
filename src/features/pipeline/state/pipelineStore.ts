@@ -9,6 +9,7 @@ import {
   type StageUpdateResult,
 } from '../api/apiTypes';
 import type { Deal, DealStage } from '../types';
+import type { PersistedClientState } from '../persistence/persistenceTypes';
 
 const ENTITY_BUCKET_COUNT = 256;
 const DEFAULT_UNDO_LIMIT = 20;
@@ -27,7 +28,8 @@ export type BulkRecordStatus =
   | 'conflict'
   | 'skipped'
   | 'invalid'
-  | 'not_processed';
+  | 'not_processed'
+  | 'uncertain';
 export type BulkDisposition = 'keep_latest' | 'apply_intended';
 type RunningBulkPhase =
   'moving' | 'retrying' | 'resolving' | 'undoing' | 'retrying_undo';
@@ -41,6 +43,7 @@ export interface BulkCounts {
   skipped: number;
   invalid: number;
   not_processed: number;
+  uncertain: number;
 }
 
 export interface BulkRecord {
@@ -155,6 +158,7 @@ export interface PipelineStoreState {
     targetStage: DealStage,
   ) => Promise<void>;
   retryBulkFailures: () => Promise<void>;
+  retryBulkUncertain: () => Promise<void>;
   retryBulkDeal: (dealId: string) => Promise<void>;
   resolveBulkConflict: (
     dealId: string,
@@ -166,6 +170,8 @@ export interface PipelineStoreState {
   dismissBulk: () => void;
   stopBulk: () => void;
   resumeBulkRemaining: () => Promise<void>;
+  reinitializeFromApi: () => void;
+  restoreRecoveryState: (state: PersistedClientState) => void;
 }
 
 export interface PipelineStoreOptions {
@@ -297,6 +303,7 @@ function emptyBulkCounts(): BulkCounts {
     skipped: 0,
     invalid: 0,
     not_processed: 0,
+    uncertain: 0,
   };
 }
 
@@ -356,6 +363,8 @@ function describeFailure(
       return 'The simulator failed this save. Retry to try again.';
     case 'random_failure':
       return 'The simulated network did not save this change. Retry to try again.';
+    case 'storage_failure':
+      return 'Persistent storage failed, so this save was not confirmed. Retry after storage is available.';
   }
 }
 
@@ -851,6 +860,30 @@ export function createPipelineStore(
           pendingIntentions.delete(item.dealId);
           mutationStates.delete(item.dealId);
           operationMetadata.delete(item.dealId);
+        } else if (result.type === 'uncertain_outcome') {
+          nextStatus = 'uncertain';
+          reason =
+            'The batch response was lost. Authoritative status has not been confirmed to this workspace.';
+          updatedRecord = {
+            ...updatedRecord,
+            committedVersion: undefined,
+          };
+          pendingIntentions.set(item.dealId, item.request.targetStage);
+          mutationStates.set(item.dealId, {
+            status: 'uncertain',
+            operationId: item.request.operationId,
+            reason,
+            retryable: true,
+          });
+          operationMetadata.set(item.dealId, {
+            request: item.request,
+            mode: item.mode,
+            previousStage:
+              item.previousStage ??
+              existing.previousStage ??
+              item.request.targetStage,
+            undoEntryId: operation.id,
+          });
         } else if (result.type === 'conflict') {
           nextStatus = 'conflict';
           reason =
@@ -1239,6 +1272,73 @@ export function createPipelineStore(
       bulkLockedIds: new Set(),
       connect,
       disconnect,
+      reinitializeFromApi: () => {
+        const reinitialized = createBuckets(api.getDeals());
+        set({
+          committedBuckets: reinitialized.buckets,
+          dealIds: reinitialized.dealIds,
+          committedRevision: get().committedRevision + 1,
+          displayOrderRevision: get().displayOrderRevision + 1,
+          pendingIntentions: new Map(),
+          mutationStates: new Map(),
+          operationMetadata: new Map(),
+          undoHistory: [],
+          bulkOperation: null,
+          bulkLockedIds: new Set(),
+        });
+      },
+      restoreRecoveryState: (state) => {
+        const pendingIntentions = new Map<string, DealStage>(
+          Object.entries(state.pendingIntentions).map(([dealId, stage]) => [
+            dealId,
+            stage as DealStage,
+          ]),
+        );
+        const mutationStates = new Map(
+          Object.entries(state.mutationStates) as [string, DealMutationState][],
+        );
+        const operationMetadata = new Map(
+          Object.entries(state.operationMetadata) as [
+            string,
+            MutationOperation,
+          ][],
+        );
+        const undoHistory = state.undoHistory as readonly UndoEntry[];
+        const serializedBulk = state.bulkOperation as
+          | (Omit<BulkOperation, 'batches' | 'recordPositions'> & {
+              batches: readonly (readonly [number, readonly BulkRecord[]])[];
+              recordPositions: readonly (readonly [
+                string,
+                { batchIndex: number; recordIndex: number },
+              ])[];
+            })
+          | null;
+        const bulkOperation = serializedBulk
+          ? {
+              ...serializedBulk,
+              batches: new Map(serializedBulk.batches),
+              recordPositions: new Map(serializedBulk.recordPositions),
+            }
+          : null;
+        set({
+          pendingIntentions,
+          mutationStates,
+          operationMetadata,
+          undoHistory,
+          bulkOperation,
+          bulkLockedIds: bulkOperation
+            ? new Set(
+                [...bulkOperation.recordPositions.keys()].filter((dealId) => {
+                  const record = getBulkRecord(bulkOperation, dealId);
+                  return (
+                    record?.status === 'pending' ||
+                    record?.status === 'processing'
+                  );
+                }),
+              )
+            : new Set(),
+        });
+      },
       resynchronize: reconcileFromServer,
       clearTeammateChanges: () => {
         if (get().teammateChanges.size > 0) {
@@ -1527,6 +1627,29 @@ export function createPipelineStore(
         await runBulkQueue(operation.id, items, 'retrying');
       },
 
+      retryBulkUncertain: async () => {
+        const operation = get().bulkOperation;
+        if (!operation || !isBulkOperationSettled(operation.phase)) return;
+        const items: BulkQueueItem[] = [];
+        for (const sourceBatch of operation.batches.values()) {
+          for (const record of sourceBatch) {
+            if (
+              record.status === 'uncertain' &&
+              record.request &&
+              get().mutationStates.get(record.dealId)?.status === 'uncertain'
+            ) {
+              items.push({
+                dealId: record.dealId,
+                request: record.request,
+                previousStage: record.previousStage,
+                mode: 'bulk',
+              });
+            }
+          }
+        }
+        await runBulkQueue(operation.id, items, 'retrying');
+      },
+
       retryBulkDeal: async (dealId) => {
         const current = get();
         const operation = current.bulkOperation;
@@ -1535,7 +1658,7 @@ export function createPipelineStore(
         if (
           !operation ||
           !isBulkOperationSettled(operation.phase) ||
-          mutation?.status !== 'failed' ||
+          (mutation?.status !== 'failed' && mutation?.status !== 'uncertain') ||
           !mutation.retryable ||
           !metadata ||
           (metadata.mode !== 'bulk' && metadata.mode !== 'bulk_undo')

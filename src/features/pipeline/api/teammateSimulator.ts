@@ -9,6 +9,7 @@ import type {
   SimulatorControlsSnapshot,
   TeammateUpdate,
 } from './apiTypes';
+import { pipelinePersistence } from '../persistence/pipelineRepository';
 
 export interface PipelineSimulatorSnapshot extends SimulatorControlsSnapshot {
   automaticTeammateActivityEnabled: boolean;
@@ -68,16 +69,31 @@ export class TeammateSimulator {
 
   setNetworkSettings(settings: NetworkSimulationSettings): void {
     this.api.setNetworkSettings(settings);
+    void this.persistSettings();
   }
 
   setAutomaticTeammateActivityEnabled(enabled: boolean): void {
     this.enabled = enabled;
     this.syncTimer();
     this.publish();
+    void this.persistSettings();
   }
 
   setTeammateInterval(intervalMs: number): void {
     this.intervalMs = validateTeammateInterval(intervalMs);
+    this.syncTimer();
+    this.publish();
+    void this.persistSettings();
+  }
+
+  restoreSettings(settings: {
+    network: NetworkSimulationSettings;
+    automaticTeammateActivityEnabled: boolean;
+    teammateIntervalMs: number;
+  }): void {
+    this.api.setNetworkSettings({ ...settings.network, offline: false });
+    this.enabled = settings.automaticTeammateActivityEnabled;
+    this.intervalMs = validateTeammateInterval(settings.teammateIntervalMs);
     this.syncTimer();
     this.publish();
   }
@@ -94,6 +110,10 @@ export class TeammateSimulator {
     this.api.armDropNextSaveResponse();
   }
 
+  armDropNextBulkResponse(): void {
+    this.api.armDropNextBulkResponse();
+  }
+
   triggerTeammateUpdate(dealId?: string): Deal {
     return this.recordTeammateUpdate(this.api.simulateTeammateUpdate(dealId));
   }
@@ -105,6 +125,7 @@ export class TeammateSimulator {
     this.lastTeammateUpdate = null;
     this.syncTimer();
     this.publish();
+    this.persistSettings();
   }
 
   private syncTimer(): void {
@@ -131,6 +152,16 @@ export class TeammateSimulator {
     };
     this.publish();
     return { ...update.deal };
+  }
+
+  private persistSettings(): void {
+    void pipelinePersistence
+      .persistSimulatorSettings({
+        network: this.api.getSimulatorControls().network,
+        automaticTeammateActivityEnabled: this.enabled,
+        teammateIntervalMs: this.intervalMs,
+      })
+      .catch(() => undefined);
   }
 
   private buildSnapshot(): PipelineSimulatorSnapshot {
