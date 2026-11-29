@@ -2,18 +2,21 @@ import { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 import { DEAL_STAGE_BY_ID } from '../constants';
 import type { DealStage } from '../types';
+import type { BulkTransitionSummary } from '../utils/stageTransitions';
 
 interface BulkConfirmationDialogProps {
-  selectedCount: number;
-  changeCount: number;
+  summary: BulkTransitionSummary;
+  inViewCount: number;
+  outsideViewCount: number;
   targetStage: DealStage;
   onCancel: () => void;
   onConfirm: () => void;
 }
 
 export default function BulkConfirmationDialog({
-  selectedCount,
-  changeCount,
+  summary,
+  inViewCount,
+  outsideViewCount,
   targetStage,
   onCancel,
   onConfirm,
@@ -21,6 +24,18 @@ export default function BulkConfirmationDialog({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const ignoreCleanupClose = useRef(false);
   const targetLabel = DEAL_STAGE_BY_ID.get(targetStage)?.label ?? targetStage;
+  const { selectedCount, changeCount, closedChangeCount } = summary;
+  const skippedCount =
+    summary.alreadyInTargetCount + summary.blockedCount + summary.missingCount;
+  const plural = (count: number) => (count === 1 ? 'deal' : 'deals');
+  const countRow = (label: string, count: number) => (
+    <div>
+      <dt>{label}</dt>
+      <dd>
+        {count.toLocaleString()} {plural(count)}
+      </dd>
+    </div>
+  );
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -69,7 +84,7 @@ export default function BulkConfirmationDialog({
             <p className="eyebrow">Confirm bulk stage change</p>
             <h2 id="bulk-confirmation-title">
               Move {selectedCount.toLocaleString()} selected{' '}
-              {selectedCount === 1 ? 'deal' : 'deals'}?
+              {plural(selectedCount)}?
             </h2>
           </div>
           <button
@@ -83,27 +98,26 @@ export default function BulkConfirmationDialog({
         </header>
         <div className="mutation-review-body">
           <dl className="bulk-confirmation-counts">
-            <div>
-              <dt>Selected</dt>
-              <dd>
-                {selectedCount.toLocaleString()}{' '}
-                {selectedCount === 1 ? 'deal' : 'deals'}
-              </dd>
-            </div>
-            <div>
-              <dt>Eligible changes</dt>
-              <dd>
-                {changeCount.toLocaleString()}{' '}
-                {changeCount === 1 ? 'deal' : 'deals'}
-              </dd>
-            </div>
+            {countRow('Selected', selectedCount)}
+            {outsideViewCount > 0 && countRow('In current view', inViewCount)}
+            {outsideViewCount > 0 &&
+              countRow('Outside current view', outsideViewCount)}
+            {countRow('Eligible changes', changeCount)}
+            {countRow('Open deals', summary.openChangeCount)}
+            {summary.reopenCount > 0 &&
+              countRow('Closed deals to reopen', summary.reopenCount)}
+            {summary.correctionCount > 0 &&
+              countRow('Closed deals to correct', summary.correctionCount)}
+            {countRow('Skipped', skippedCount)}
           </dl>
           <p id="bulk-confirmation-description">
             Eligible deals will move to {targetLabel}.
+            {closedChangeCount > 0 &&
+              ` ${closedChangeCount.toLocaleString()} selected closed ${plural(closedChangeCount)} will be changed, which may affect pipeline reporting.`}
             {targetStage === 'lost' &&
               ' Closed deals leave open-deal views and metrics.'}{' '}
-            Records already in this stage or blocked by an unresolved save will
-            be reported as skipped.
+            Skipped records are already in this stage or blocked by an
+            unresolved save.
           </p>
           <p className="bulk-confirmation-note">
             Only records that successfully change can be undone. Undo checks
@@ -126,7 +140,9 @@ export default function BulkConfirmationDialog({
               dialogRef.current?.close();
             }}
           >
-            Confirm move
+            {closedChangeCount > 0
+              ? 'Confirm closed-deal changes'
+              : 'Confirm move'}
           </button>
         </footer>
       </div>

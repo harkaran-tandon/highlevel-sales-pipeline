@@ -149,6 +149,7 @@ export interface PipelineStoreState {
   saveStage: (
     dealId: string,
     targetStage: DealStage,
+    expectedVersion?: number,
   ) => Promise<StageUpdateResult | null>;
   retry: (dealId: string) => Promise<StageUpdateResult | null>;
   revert: (dealId: string) => void;
@@ -1491,7 +1492,7 @@ export function createPipelineStore(
         }
       },
 
-      saveStage: (dealId, targetStage) => {
+      saveStage: (dealId, targetStage, expectedVersion) => {
         const current = get();
         const deal = getCommittedDeal(current, dealId);
         if (current.bulkLockedIds.has(dealId)) {
@@ -1520,7 +1521,7 @@ export function createPipelineStore(
             operationId: idFactory(),
             dealId,
             targetStage,
-            expectedVersion: deal.version,
+            expectedVersion: expectedVersion ?? deal.version,
             actorId: CURRENT_USER_ID,
           },
           mode: 'stage',

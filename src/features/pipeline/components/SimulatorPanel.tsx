@@ -508,7 +508,11 @@ export default function SimulatorPanel({
                     'Reset demo data? Saved deals, operation history and bulk recovery state will be removed.',
                   )
                 ) {
-                  void onResetDemoData();
+                  void onResetDemoData().then(() => {
+                    const reset = pipelineSimulator.getSnapshot();
+                    setNetworkDraft(reset.network);
+                    setTeammateIntervalDraft(reset.teammateIntervalMs);
+                  });
                 }
               }}
             >

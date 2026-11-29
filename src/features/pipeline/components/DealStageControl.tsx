@@ -1,13 +1,23 @@
 import { useStore } from 'zustand';
 import { AlertCircle, Check, CircleDashed, TriangleAlert } from 'lucide-react';
 import { DEAL_STAGE_BY_ID, DEAL_STAGES } from '../constants';
-import { pipelineStore } from '../state/pipelineStore';
+import { getCommittedDeal, pipelineStore } from '../state/pipelineStore';
+import { requiresClosedDealConfirmation } from '../utils/stageTransitions';
 import type { StageUpdateResult } from '../api/apiTypes';
 import type { Deal, DealStage } from '../types';
 import AccessibleSelect from '@/components/ui/AccessibleSelect';
 
+export interface ClosedStageChangeRequest {
+  dealId: string;
+  dealName: string;
+  fromStage: DealStage;
+  toStage: DealStage;
+  expectedVersion: number;
+}
+
 interface DealStageControlProps {
   deal: Deal;
+  onRequestClosedStageChange?: (request: ClosedStageChangeRequest) => void;
   stageSelectRef?: (element: HTMLButtonElement | null) => void;
   onFocusReturn?: () => void;
   onSaveResult?: (dealId: string, result: StageUpdateResult | null) => void;
@@ -19,6 +29,7 @@ interface DealSaveStatusProps extends DealStageControlProps {
 
 export function DealStageControl({
   deal,
+  onRequestClosedStageChange,
   stageSelectRef,
   onFocusReturn,
   onSaveResult,
@@ -55,9 +66,25 @@ export function DealStageControl({
       }
       value={stage}
       onChange={(value) => {
+        const targetStage = value as DealStage;
+        const committed = getCommittedDeal(pipelineStore.getState(), deal.id);
+        if (
+          committed &&
+          onRequestClosedStageChange &&
+          requiresClosedDealConfirmation(committed.stage, targetStage)
+        ) {
+          onRequestClosedStageChange({
+            dealId: committed.id,
+            dealName: committed.name,
+            fromStage: committed.stage,
+            toStage: targetStage,
+            expectedVersion: committed.version,
+          });
+          return;
+        }
         void pipelineStore
           .getState()
-          .saveStage(deal.id, value as DealStage)
+          .saveStage(deal.id, targetStage)
           .then((result) => onSaveResult?.(deal.id, result));
         onFocusReturn?.();
       }}

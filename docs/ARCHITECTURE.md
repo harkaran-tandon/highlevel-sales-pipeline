@@ -102,7 +102,7 @@ For the default seed and reference timestamp, the generator produced 2,150–2,8
 
 ### Teammate simulation and bulk API
 
-- Automatic teammate simulation defaults to enabled with one update every 5 seconds. The application starts/stops a single interval with its mounted lifetime; changing interval replaces the timer, disabling/disposal clears it. Manual updates operate on the same authoritative map, use a valid non-current owner, change to a different stage, increment version, update timestamp/actor, and emit the same typed event.
+- Automatic teammate simulation defaults to enabled with one update every 10 seconds. The application starts/stops a single interval with its mounted lifetime; changing interval replaces the timer, disabling/disposal clears it. Manual updates operate on the same authoritative map, use a valid non-current owner, change to a different stage, increment version, update timestamp/actor, and emit the same typed event.
 - Events missed while the client is offline are not replayed. The Phase 9 store fetches the authoritative full snapshot after reconnect and version-merges it into client state.
 - The in-memory server resets to the generated baseline from the current page initialization on refresh. The fixed generator seed is combined with a fresh reference timestamp, so date fields are regenerated relative to page load. Reset Defaults changes only simulator settings and one-shot controls; it does not revert committed simulated deal changes.
 - Bulk uses bounded batches with one simulated delay per batch and per-record validation, version checks, and success/failure/conflict results. It does not start a delay, promise, or timer per deal.
@@ -125,7 +125,7 @@ At 1440×900, 13 rows were mounted at the top, 21 mid-scroll, and 12 at the end;
 
 The accessible Simulator dialog provides adjustable minimum/maximum latency, failure probability, automatic teammate-update toggle and frequency, offline simulation, deterministic failure/conflict triggers, manual teammate updates, and reset-to-default controls. Network settings are applied explicitly; invalid ranges are prevented by input constraints and API validation. Teammate intervals are configurable from 1 to 60 seconds to bound timer frequency.
 
-Defaults: 300–1500 ms save latency, 10% save failure probability, online mode, and teammate simulation enabled at a 5-second interval. The interval is configurable. The 5-second interval is an approved product decision, not an assignment requirement. Changes to simulator controls should be explicit and observable.
+Defaults: 300–1500 ms save latency, 10% save failure probability, online mode, and teammate simulation enabled at a 10-second interval. The interval is configurable. The 10-second interval is an approved product decision, not an assignment requirement. Changes to simulator controls should be explicit and observable.
 
 The simulated current user is Maya Chen from the 20 generated owners. The default landing view is that user's open deals with due or overdue follow-ups. Updated Today uses the browser's local timezone. An open stagnant deal is one whose update timestamp is at least 30 days old; Won and Lost deals are excluded from both stagnant and attention views. Currency is USD without switching or conversion. These are approved product decisions, not assignment requirements.
 

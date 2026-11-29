@@ -24,6 +24,7 @@ import {
   CircleHelp,
   CircleUserRound,
   Clock3,
+  Copy,
   DollarSign,
   RotateCcw,
   Search,
@@ -71,7 +72,13 @@ import {
 import {
   DealSaveStatus,
   DealStageControl,
+  type ClosedStageChangeRequest,
 } from './components/DealStageControl';
+import ClosedDealConfirmationDialog from './components/ClosedDealConfirmationDialog';
+import {
+  summarizeBulkTransitions,
+  type BulkTransitionSummary,
+} from './utils/stageTransitions';
 import MutationReviewDialog from './components/MutationReviewDialog';
 import RecentStageActions from './components/RecentStageActions';
 import BulkConfirmationDialog from './components/BulkConfirmationDialog';
@@ -278,10 +285,6 @@ function PipelineOverview({
 
 function BulkActionBar({
   count,
-  matchingCount,
-  selectedInViewCount,
-  outOfViewCount,
-  visibleSelectedCount,
   targetStage,
   operationActive,
   onTargetChange,
@@ -289,10 +292,6 @@ function BulkActionBar({
   onClear,
 }: {
   count: number;
-  matchingCount: number;
-  selectedInViewCount: number;
-  outOfViewCount: number;
-  visibleSelectedCount: number;
   targetStage: DealStage | '';
   operationActive: boolean;
   onTargetChange: (stage: DealStage | '') => void;
@@ -311,28 +310,7 @@ function BulkActionBar({
         <span className="bulk-selection-check">
           <Check size={14} aria-hidden="true" />
         </span>
-        <strong>
-          {selectedInViewCount === matchingCount && outOfViewCount === 0
-            ? `${count.toLocaleString()} displayed deals selected`
-            : `${count.toLocaleString()} selected`}
-        </strong>
-        {selectedInViewCount < matchingCount && (
-          <span className="bulk-scope">
-            {selectedInViewCount.toLocaleString()} of{' '}
-            {matchingCount.toLocaleString()} displayed
-          </span>
-        )}
-        {outOfViewCount > 0 && (
-          <span className="bulk-scope">
-            {outOfViewCount.toLocaleString()} selected outside this view
-          </span>
-        )}
-        {count - outOfViewCount > visibleSelectedCount && (
-          <span className="bulk-scope">
-            {(count - visibleSelectedCount - outOfViewCount).toLocaleString()}{' '}
-            selected outside this viewport
-          </span>
-        )}
+        <strong>{count.toLocaleString()} selected</strong>
         <button className="text-button" type="button" onClick={onClear}>
           Clear selection
         </button>
@@ -417,8 +395,17 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
     const [bulkConfirmation, setBulkConfirmation] = useState<{
       dealIds: readonly string[];
       targetStage: DealStage;
-      changeCount: number;
+      summary: BulkTransitionSummary;
+      inViewCount: number;
+      outsideViewCount: number;
     }>();
+    const [closedStageRequest, setClosedStageRequest] =
+      useState<ClosedStageChangeRequest>();
+    const [copiedDealId, setCopiedDealId] = useState<string | null>(null);
+    const [copyAnnouncement, setCopyAnnouncement] = useState('');
+    const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+      undefined,
+    );
     const tableScrollRef = useRef<HTMLDivElement>(null);
     const searchInputRef = useRef<HTMLInputElement>(null);
     const rowRefs = useRef(new Map<string, HTMLTableRowElement>());
@@ -917,11 +904,6 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
       firstVisibleIndex === undefined ? 0 : firstVisibleIndex + 1;
     const visibleEnd =
       lastVisibleIndex === undefined ? 0 : lastVisibleIndex + 1;
-    const visibleSelectedCount = visibleVirtualRows.reduce(
-      (count, row) =>
-        count + (selectedIds.has(displayedDeals[row.index]?.id) ? 1 : 0),
-      0,
-    );
 
     useEffect(() => {
       tableScrollRef.current?.scrollTo({ top: 0 });
@@ -1154,6 +1136,11 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
       if (event.key === 'Enter') {
         event.preventDefault();
         focusDealStage(activeDealId);
+        return;
+      }
+      if (event.key.toLowerCase() === 'c' && !event.shiftKey) {
+        event.preventDefault();
+        copyDealId(activeDealId);
       }
     }
 
@@ -1260,23 +1247,34 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
       }
     }
 
+    function summarizeSelection(
+      dealIds: readonly string[],
+      targetStage: DealStage,
+    ) {
+      const state = pipelineStore.getState();
+      return summarizeBulkTransitions(
+        dealIds.map((dealId) => {
+          const deal = getCommittedDeal(state, dealId);
+          return deal
+            ? { stage: deal.stage, blocked: state.mutationStates.has(dealId) }
+            : undefined;
+        }),
+        targetStage,
+      );
+    }
+
     function requestBulkMove() {
       if (!bulkTargetStage || selectedIds.size === 0 || bulkOperation) return;
-      const state = pipelineStore.getState();
       const request = {
         dealIds: Object.freeze([...selectedIds]),
         targetStage: bulkTargetStage,
-        changeCount: [...selectedIds].reduce((count, dealId) => {
-          const deal = getCommittedDeal(state, dealId);
-          return deal &&
-            deal.stage !== bulkTargetStage &&
-            !state.mutationStates.has(dealId)
-            ? count + 1
-            : count;
-        }, 0),
+        summary: summarizeSelection([...selectedIds], bulkTargetStage),
+        inViewCount: selectedInViewCount,
+        outsideViewCount: outOfViewSelectedCount,
       };
       if (
-        (bulkTargetStage === 'lost' && request.changeCount > 0) ||
+        request.summary.closedChangeCount > 0 ||
+        (bulkTargetStage === 'lost' && request.summary.changeCount > 0) ||
         request.dealIds.length >= LARGE_BULK_CONFIRMATION_THRESHOLD
       ) {
         setBulkConfirmation(request);
@@ -1290,12 +1288,76 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
 
     function confirmBulkMove() {
       if (!bulkConfirmation) return;
+      const latest = summarizeSelection(
+        bulkConfirmation.dealIds,
+        bulkConfirmation.targetStage,
+      );
+      // Teammates may have closed more deals while the dialog was open.
+      if (
+        latest.closedChangeCount > bulkConfirmation.summary.closedChangeCount
+      ) {
+        setBulkConfirmation({ ...bulkConfirmation, summary: latest });
+        return;
+      }
       void pipelineStore
         .getState()
         .startBulk(bulkConfirmation.dealIds, bulkConfirmation.targetStage);
       setBulkConfirmation(undefined);
       clearSelection();
     }
+
+    function cancelClosedStageChange() {
+      const dealId = closedStageRequest?.dealId;
+      setClosedStageRequest(undefined);
+      requestAnimationFrame(() => {
+        if (dealId) {
+          const control = stageControlRefs.current.get(dealId);
+          const row = rowRefs.current.get(dealId);
+          (control?.isConnected ? control : row)?.focus({
+            preventScroll: true,
+          });
+        }
+      });
+    }
+
+    function confirmClosedStageChange() {
+      const request = closedStageRequest;
+      if (!request) return;
+      setClosedStageRequest(undefined);
+      void pipelineStore
+        .getState()
+        .saveStage(request.dealId, request.toStage, request.expectedVersion)
+        .then((result) => handleStageSaveResult(request.dealId, result));
+      requestAnimationFrame(() =>
+        rowRefs.current.get(request.dealId)?.focus({ preventScroll: true }),
+      );
+    }
+
+    function copyDealId(dealId: string) {
+      const announce = (copied: boolean) => {
+        setCopiedDealId(copied ? dealId : null);
+        setCopyAnnouncement(
+          copied
+            ? `Copied deal ID ${dealId}`
+            : `Could not copy deal ID ${dealId}`,
+        );
+        clearTimeout(copyResetTimerRef.current);
+        copyResetTimerRef.current = setTimeout(() => {
+          setCopiedDealId(null);
+          setCopyAnnouncement('');
+        }, 2000);
+      };
+      if (!navigator.clipboard) {
+        announce(false);
+        return;
+      }
+      navigator.clipboard.writeText(dealId).then(
+        () => announce(true),
+        () => announce(false),
+      );
+    }
+
+    useEffect(() => () => clearTimeout(copyResetTimerRef.current), []);
 
     return (
       <>
@@ -1405,11 +1467,8 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
               <p>
                 {pendingViewChangeCount.toLocaleString()}{' '}
                 {pendingViewChangeCount === 1
-                  ? 'teammate update may affect'
-                  : 'teammate updates may affect'}{' '}
-                row order or filter membership. Showing the current result
-                snapshot; latest matching count:{' '}
-                {latestMatchingCount.toLocaleString()}.
+                  ? 'teammate update received. Refresh to see the latest matching deals.'
+                  : 'teammate updates received. Refresh to see the latest matching deals.'}
               </p>
               <button
                 className="button button-secondary"
@@ -1429,7 +1488,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
               <input
                 type="search"
                 ref={searchInputRef}
-                placeholder="Search deals..."
+                placeholder="Search name, company or deal ID..."
                 value={search}
                 onChange={(event) => {
                   clearSelection();
@@ -1553,10 +1612,6 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
 
           <BulkActionBar
             count={selectedIds.size}
-            matchingCount={displayedDeals.length}
-            selectedInViewCount={selectedInViewCount}
-            outOfViewCount={outOfViewSelectedCount}
-            visibleSelectedCount={visibleSelectedCount}
             targetStage={bulkTargetStage}
             operationActive={bulkOperation !== null}
             onTargetChange={setBulkTargetStage}
@@ -1674,11 +1729,33 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
                         </td>
                         <td className="deal-cell" role="cell">
                           <div className="deal-title">{deal.name}</div>
-                          <div className="deal-company">{deal.company}</div>
+                          <div className="deal-company">
+                            <span className="deal-company-name">
+                              {deal.company}
+                            </span>
+                            <span className="deal-id-group">
+                              <code className="deal-id">{deal.id}</code>
+                              <button
+                                aria-label={`Copy deal ID ${deal.id}`}
+                                className="deal-id-copy"
+                                tabIndex={-1}
+                                title="Copy deal ID"
+                                type="button"
+                                onClick={() => copyDealId(deal.id)}
+                              >
+                                {copiedDealId === deal.id ? (
+                                  <Check size={11} aria-hidden="true" />
+                                ) : (
+                                  <Copy size={11} aria-hidden="true" />
+                                )}
+                              </button>
+                            </span>
+                          </div>
                         </td>
                         <td role="cell">
                           <DealStageControl
                             deal={deal}
+                            onRequestClosedStageChange={setClosedStageRequest}
                             stageSelectRef={getStageControlRef(deal.id)}
                             onFocusReturn={() =>
                               rowRefs.current
@@ -1754,10 +1831,23 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
             onClose={closeMutationReview}
           />
         )}
+        {closedStageRequest && (
+          <ClosedDealConfirmationDialog
+            dealName={closedStageRequest.dealName}
+            fromStage={closedStageRequest.fromStage}
+            toStage={closedStageRequest.toStage}
+            onCancel={cancelClosedStageChange}
+            onConfirm={confirmClosedStageChange}
+          />
+        )}
+        <span className="sr-only" role="status">
+          {copyAnnouncement}
+        </span>
         {bulkConfirmation && (
           <BulkConfirmationDialog
-            selectedCount={bulkConfirmation.dealIds.length}
-            changeCount={bulkConfirmation.changeCount}
+            summary={bulkConfirmation.summary}
+            inViewCount={bulkConfirmation.inViewCount}
+            outsideViewCount={bulkConfirmation.outsideViewCount}
             targetStage={bulkConfirmation.targetStage}
             onCancel={() => setBulkConfirmation(undefined)}
             onConfirm={confirmBulkMove}

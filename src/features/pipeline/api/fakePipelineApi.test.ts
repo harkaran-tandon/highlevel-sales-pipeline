@@ -814,7 +814,7 @@ describe('teammate simulation', () => {
     simulator.start();
     expect(vi.getTimerCount()).toBe(1);
 
-    vi.advanceTimersByTime(5000);
+    vi.advanceTimersByTime(10_000);
     expect(api.getDeal('OP-TEST-1')?.version).toBe(2);
     expect(simulator.getSnapshot().lastTeammateUpdate).not.toBeNull();
 
@@ -849,13 +849,27 @@ describe('teammate simulation', () => {
     expect(simulator.getSnapshot()).toMatchObject({
       network: DEFAULT_NETWORK_SETTINGS,
       automaticTeammateActivityEnabled: true,
-      teammateIntervalMs: 5000,
+      teammateIntervalMs: 10_000,
       failNextSaveArmed: false,
       conflictNextSaveArmed: false,
       dropNextSaveResponseArmed: false,
     });
     simulator.dispose();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('defaults to a 10-second interval and keeps explicitly restored intervals', () => {
+    const simulator = new TeammateSimulator(createApi());
+    expect(simulator.getSnapshot().teammateIntervalMs).toBe(10_000);
+    simulator.restoreSettings({
+      network: DEFAULT_NETWORK_SETTINGS,
+      automaticTeammateActivityEnabled: false,
+      teammateIntervalMs: 5000,
+    });
+    expect(simulator.getSnapshot().teammateIntervalMs).toBe(5000);
+    simulator.resetDefaults();
+    expect(simulator.getSnapshot().teammateIntervalMs).toBe(10_000);
+    simulator.dispose();
   });
 
   it('validates teammate update intervals', () => {

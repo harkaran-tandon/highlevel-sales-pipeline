@@ -61,7 +61,7 @@ Open **Simulator** in the header. Controls apply immediately or through the indi
 | Failure probability                | Random pre-commit failure probability                                          | 10%                  |
 | Simulate offline mode              | Keeps the workspace offline and reconciles on reconnect                        | Off                  |
 | Automatic teammate updates         | Enables periodic authoritative teammate changes                                | On                   |
-| Update interval                    | Interval for automatic teammate updates                                        | 5000 ms              |
+| Update interval                    | Interval for automatic teammate updates                                        | 10000 ms             |
 | Target deal picker                 | Searches a deal by name, company or ID for a targeted teammate update          | Random deal          |
 | Fail next save                     | Forces the next eligible save to fail                                          | Armed only by action |
 | Trigger next conflict              | Forces the next eligible save to encounter a newer teammate version            | Armed only by action |

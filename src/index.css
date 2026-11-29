@@ -965,7 +965,7 @@ select:disabled {
 }
 
 .pending-view-banner {
-  margin: 0 16px 8px;
+  margin: 12px 16px;
   padding: 8px 10px;
   display: flex;
   align-items: center;
@@ -1033,7 +1033,7 @@ select:disabled {
   z-index: 60;
   left: 50%;
   bottom: 16px;
-  width: min(720px, calc(100vw - 32px));
+  width: min(560px, calc(100vw - 32px));
   min-height: 48px;
   transform: translateX(-50%);
   padding: 7px 10px;
@@ -1057,9 +1057,17 @@ select:disabled {
   align-items: center;
 }
 
+.bulk-action-bar {
+  flex-wrap: wrap;
+  max-width: calc(100vw - 32px);
+  box-sizing: border-box;
+}
+
 .bulk-selection-summary {
   min-width: 0;
-  gap: 8px;
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+  gap: 2px 8px;
   color: #334155;
   font-size: 11px;
 }
@@ -1091,10 +1099,14 @@ select:disabled {
 }
 
 .bulk-controls {
+  flex: 0 0 auto;
+  margin-left: auto;
   gap: 7px;
 }
 .bulk-destination-select {
   width: 135px;
+  min-width: 120px;
+  flex: 0 0 135px;
 }
 .bulk-destination-select .accessible-select-trigger {
   height: 32px;
@@ -1110,6 +1122,8 @@ select:disabled {
 }
 
 .bulk-move-button {
+  flex: 0 0 auto;
+  white-space: nowrap;
   min-height: 32px;
   padding: 0 9px;
   border-radius: 5px;
@@ -1529,11 +1543,58 @@ select:disabled {
 }
 
 .deal-company {
+  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   margin-top: 3px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   color: var(--text-tertiary);
   font-size: 11px;
+}
+
+.deal-company-name {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.deal-id-group {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.deal-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  letter-spacing: 0;
+}
+
+.deal-id-copy {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+
+.deal-id-copy:hover {
+  background: #e2e8f0;
+  color: var(--text-secondary);
+}
+
+.deal-id-copy:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
 }
 
 .stage-badge {
@@ -2527,14 +2588,15 @@ select:disabled {
   }
 
   .bulk-action-bar {
-    margin-right: 10px;
-    margin-left: 10px;
+    width: calc(100vw - 20px);
+    max-width: calc(100vw - 20px);
     align-items: flex-start;
     flex-direction: column;
   }
 
   .bulk-selection-summary {
-    flex-wrap: wrap;
+    width: 100%;
+    flex: 0 0 auto;
   }
 
   .bulk-operation-panel {
@@ -2548,6 +2610,11 @@ select:disabled {
 
   .bulk-controls {
     width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .bulk-destination-select {
+    flex: 1 1 135px;
   }
 
   .workspace-footer {

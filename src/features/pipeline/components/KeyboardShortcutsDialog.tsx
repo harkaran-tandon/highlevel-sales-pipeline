@@ -21,6 +21,7 @@ const SHORTCUT_GROUPS = [
       ['Space', 'Select or deselect the focused deal'],
       ['Shift + Arrow Up / Down', 'Extend selection from its anchor'],
       ['Enter', 'Focus the focused deal’s stage control'],
+      ['C', 'Copy the focused deal’s ID'],
       ['Escape', 'Close the active dialog'],
     ],
   },

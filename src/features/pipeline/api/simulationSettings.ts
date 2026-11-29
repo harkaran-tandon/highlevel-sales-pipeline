@@ -7,7 +7,7 @@ export const DEFAULT_NETWORK_SETTINGS: Readonly<NetworkSimulationSettings> = {
   offline: false,
 };
 
-export const DEFAULT_TEAMMATE_INTERVAL_MS = 5000;
+export const DEFAULT_TEAMMATE_INTERVAL_MS = 10_000;
 export const MIN_TEAMMATE_INTERVAL_MS = 1000;
 export const MAX_TEAMMATE_INTERVAL_MS = 60_000;
 

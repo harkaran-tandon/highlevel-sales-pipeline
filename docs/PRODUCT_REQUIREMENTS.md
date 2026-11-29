@@ -50,7 +50,7 @@ The following are product decisions for this project, not externally mandated as
 
 - A deal is **stagnant** when it is open and has not been updated for 30 days. Won and Lost deals are excluded from stagnant views.
 - **Updated Today** uses the browser's local timezone. Day-sensitive views and metrics refresh at local midnight, including when a backgrounded tab returns after the local date changes.
-- Automatic teammate simulation defaults to an interval of 5 seconds; the interval will be configurable in the planned simulator.
+- Automatic teammate simulation defaults to an interval of 10 seconds; the interval will be configurable in the planned simulator.
 - The simulated current user is one of the 20 pipeline owners.
 - The default landing view is the simulated current user's open deals with due or overdue follow-ups.
 - Won and Lost deals are excluded from attention views.
@@ -66,7 +66,7 @@ The following are product decisions for this project, not externally mandated as
 - The fake API owns an independent copied Map of authoritative in-memory records, supports version-checked single and batch stage changes, bounded idempotency, typed events, offline/failure simulation, and teammate updates. The Simulator panel configures this server simulation. The workspace coalesces subscribed changes by deal ID and applies only newer versions; reconnect reconciles missed offline updates from the authoritative snapshot without clearing pending user intentions.
 - A simulated individual save may commit while its response is lost. Present this as an uncertain outcome, retain the intention, and check status by replaying the exact operation ID and payload; do not offer Revert until the result is known. A matching operation event may confirm the save. Bulk response dropping is not simulated.
 - Teammate updates refresh row content and metrics without reordering the current displayed result. When a teammate change affects view membership or the active sort key, the workspace explains that its displayed result is a snapshot, reports the latest matching count, and offers Refresh View. Refresh preserves a visible row anchor where possible; ID-based selection remains intact and selected records outside the current view are reported.
-- Automatic teammate activity defaults to one server-side update every five seconds. Disabling the loop and closing the application clear its timer. Teammates can change server records while client offline mode is enabled.
+- Automatic teammate activity defaults to one server-side update every ten seconds. Disabling the loop and closing the application clear its timer. Teammates can change server records while client offline mode is enabled.
 - Fail Next Save and Trigger Conflict are one-shot API controls. Invalid or initially offline requests do not consume them; Fail Next Save takes precedence if both are armed. Trigger Conflict commits a real teammate change to the same record during the simulated request delay.
 - Simulator defaults reset settings and armed controls only. They do not undo committed server changes. All simulated server changes are in memory and disappear on refresh; the baseline is regenerated at page initialization with the configured seed and current reference time.
 - Bulk updates use batches of up to 200 records and at most three active batches. One simulated latency applies to each batch; random failures, version conflicts, and commits are evaluated independently per record. These are implementation decisions, not assignment-specified limits.

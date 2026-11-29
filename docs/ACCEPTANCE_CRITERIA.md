@@ -97,7 +97,7 @@ Items remain unchecked until the complete behavior is implemented and validated.
 - [x] Show both the latest committed value and the user's intended value for a conflict.
 - [x] Let users explicitly keep the latest value or reapply their intention.
 - [x] Provide adjustable latency, failure probability, teammate-update toggle/frequency, offline simulation, practical deterministic triggers, and reset controls.
-- [x] Default to 300–1500 ms latency, 10% save failure probability, and enabled teammate simulation at a configurable 5-second interval; the simulated current user is one of the 20 owners.
+- [x] Default to 300–1500 ms latency, 10% save failure probability, and enabled teammate simulation at a configurable 10-second interval; the simulated current user is one of the 20 owners.
 
 ## Accessibility
 
