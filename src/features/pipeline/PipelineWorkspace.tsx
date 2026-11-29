@@ -31,6 +31,7 @@ import {
   X,
 } from 'lucide-react';
 import { CURRENT_USER_ID, DEAL_STAGES } from './constants';
+import AccessibleSelect from '@/components/ui/AccessibleSelect';
 import { pipelineSimulator } from './api/pipelineSimulation';
 import { OWNERS } from './data/owners';
 import {
@@ -302,7 +303,7 @@ function BulkActionBar({
 
   return (
     <div
-      className="bulk-action-bar"
+      className={`bulk-action-bar${operationActive ? ' is-suppressed' : ''}`}
       role="region"
       aria-label="Selected deal actions"
     >
@@ -340,20 +341,21 @@ function BulkActionBar({
         <label className="sr-only" htmlFor="bulk-stage">
           Destination stage
         </label>
-        <select
-          id="bulk-stage"
+        <AccessibleSelect
+          ariaLabel="Destination stage"
+          className="bulk-destination-select"
+          options={[
+            { value: '', label: 'Move to stage', disabled: true },
+            ...DEAL_STAGES.map((stage) => ({
+              value: stage.id,
+              label: stage.label,
+              color: stage.barColor,
+            })),
+          ]}
+          placeholder="Move to stage"
           value={targetStage}
-          onChange={(event) =>
-            onTargetChange(event.target.value as DealStage | '')
-          }
-        >
-          <option value="">Move to stage</option>
-          {DEAL_STAGES.map((stage) => (
-            <option key={stage.id} value={stage.id}>
-              {stage.label}
-            </option>
-          ))}
-        </select>
+          onChange={(value) => onTargetChange(value as DealStage | '')}
+        />
         <button
           className="button button-primary bulk-move-button"
           type="button"
@@ -424,9 +426,9 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
       new Map<string, (element: HTMLTableRowElement | null) => void>(),
     );
     const stageControlRefCallbacks = useRef(
-      new Map<string, (element: HTMLSelectElement | null) => void>(),
+      new Map<string, (element: HTMLButtonElement | null) => void>(),
     );
-    const stageControlRefs = useRef(new Map<string, HTMLSelectElement>());
+    const stageControlRefs = useRef(new Map<string, HTMLButtonElement>());
     const selectedIdsRef = useRef(selectedIds);
     const focusedDealIdRef = useRef(focusedDealId);
     const tableHasFocusRef = useRef(false);
@@ -779,7 +781,7 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
     function getStageControlRef(dealId: string) {
       const existing = stageControlRefCallbacks.current.get(dealId);
       if (existing) return existing;
-      const callback = (element: HTMLSelectElement | null) => {
+      const callback = (element: HTMLButtonElement | null) => {
         if (element) stageControlRefs.current.set(dealId, element);
         else {
           stageControlRefs.current.delete(dealId);
@@ -1435,107 +1437,88 @@ const PipelineWorkspace = forwardRef<PipelineWorkspaceHandle>(
                 }}
               />
             </label>
-            <label
+            <AccessibleSelect
+              ariaLabel="Filter by stage"
               className={`filter-select${stageFilter !== 'all' ? ' is-filtered' : ''}`}
-            >
-              <span className="sr-only">Filter by stage</span>
-              <select
-                value={stageFilter}
-                onChange={(event) => {
-                  clearSelection();
-                  setStageFilter(event.target.value as StageFilter);
-                }}
-              >
-                <option value="all">All stages</option>
-                <option value="open">Open deals</option>
-                {DEAL_STAGES.map((stage) => (
-                  <option key={stage.id} value={stage.id}>
-                    {stage.label}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown size={14} aria-hidden="true" />
-            </label>
-            <label
+              options={[
+                { value: 'all', label: 'All stages' },
+                { value: 'open', label: 'Open deals' },
+                ...DEAL_STAGES.map((stage) => ({
+                  value: stage.id,
+                  label: stage.label,
+                  color: stage.barColor,
+                })),
+              ]}
+              value={stageFilter}
+              onChange={(value) => {
+                clearSelection();
+                setStageFilter(value as StageFilter);
+              }}
+            />
+            <AccessibleSelect
+              ariaLabel="Filter by owner"
               className={`filter-select${ownerFilter !== 'all' ? ' is-filtered' : ''}`}
-              title={
-                view === 'needs_attention'
-                  ? 'Needs Attention is scoped to the current user. Switch to All Deals to filter by owner.'
-                  : undefined
-              }
-            >
-              <span className="sr-only">Filter by owner</span>
-              <select
-                value={ownerFilter}
-                disabled={view === 'needs_attention'}
-                onChange={(event) => handleOwnerChange(event.target.value)}
-              >
-                <option value="all">
-                  {view === 'needs_attention' ? 'My deals only' : 'All owners'}
-                </option>
-                {OWNERS.map((owner) => (
-                  <option key={owner.id} value={owner.id}>
-                    {owner.name}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown size={14} aria-hidden="true" />
-            </label>
-            <label
+              disabled={view === 'needs_attention'}
+              options={[
+                {
+                  value: 'all',
+                  label:
+                    view === 'needs_attention' ? 'My deals only' : 'All owners',
+                },
+                ...OWNERS.map((owner) => ({
+                  value: owner.id,
+                  label: owner.name,
+                })),
+              ]}
+              value={ownerFilter}
+              onChange={(value) => handleOwnerChange(value)}
+            />
+            <AccessibleSelect
+              ariaLabel="Filter by follow-up"
               className={`filter-select${followUpFilter !== 'all' ? ' is-filtered' : ''}`}
-            >
-              <span className="sr-only">Filter by follow-up</span>
-              <select
-                value={followUpFilter}
-                onChange={(event) => {
-                  clearSelection();
-                  setFollowUpFilter(event.target.value as FollowUpFilter);
-                }}
-              >
-                <option value="all">Any follow-up</option>
-                <option value="overdue">Overdue</option>
-                <option value="due_today">Due today</option>
-                <option value="upcoming">Upcoming</option>
-                <option value="none">No follow-up</option>
-              </select>
-              <ChevronDown size={14} aria-hidden="true" />
-            </label>
-            <label
+              options={[
+                { value: 'all', label: 'Any follow-up' },
+                { value: 'overdue', label: 'Overdue' },
+                { value: 'due_today', label: 'Due today' },
+                { value: 'upcoming', label: 'Upcoming' },
+                { value: 'none', label: 'No follow-up' },
+              ]}
+              value={followUpFilter}
+              onChange={(value) => {
+                clearSelection();
+                setFollowUpFilter(value as FollowUpFilter);
+              }}
+            />
+            <AccessibleSelect
+              ariaLabel="Filter by last updated"
               className={`filter-select${updatedFilter !== 'all' ? ' is-filtered' : ''}`}
-            >
-              <span className="sr-only">Filter by last updated</span>
-              <select
-                value={updatedFilter}
-                onChange={(event) => {
-                  clearSelection();
-                  setUpdatedFilter(event.target.value as LastUpdatedFilter);
-                }}
-              >
-                <option value="all">Last updated</option>
-                <option value="today">Updated today</option>
-                <option value="week">Last 7 days</option>
-                <option value="stagnant">Stagnant · 30+ days</option>
-              </select>
-              <ChevronDown size={14} aria-hidden="true" />
-            </label>
-            <label className="filter-select sort-select">
-              <ArrowDownWideNarrow size={15} aria-hidden="true" />
-              <span className="sr-only">Sort deals</span>
-              <select
-                value={sortOrder}
-                onChange={(event) =>
-                  changeSort(event.target.value as DealSortOrder)
-                }
-              >
-                <option value="attention_priority">Attention priority</option>
-                <option value="updated_desc">Recently updated</option>
-                <option value="updated_asc">Least recently updated</option>
-                <option value="value_desc">Value: high to low</option>
-                <option value="value_asc">Value: low to high</option>
-                <option value="name_asc">Company: A to Z</option>
-              </select>
-              <ChevronDown size={14} aria-hidden="true" />
-            </label>
+              options={[
+                { value: 'all', label: 'Last updated' },
+                { value: 'today', label: 'Updated today' },
+                { value: 'week', label: 'Last 7 days' },
+                { value: 'stagnant', label: 'Stagnant · 30+ days' },
+              ]}
+              value={updatedFilter}
+              onChange={(value) => {
+                clearSelection();
+                setUpdatedFilter(value as LastUpdatedFilter);
+              }}
+            />
+            <AccessibleSelect
+              ariaLabel="Sort deals"
+              className="filter-select sort-select"
+              iconBefore={<ArrowDownWideNarrow size={15} aria-hidden="true" />}
+              options={[
+                { value: 'attention_priority', label: 'Attention priority' },
+                { value: 'updated_desc', label: 'Recently updated' },
+                { value: 'updated_asc', label: 'Least recently updated' },
+                { value: 'value_desc', label: 'Value: high to low' },
+                { value: 'value_asc', label: 'Value: low to high' },
+                { value: 'name_asc', label: 'Company: A to Z' },
+              ]}
+              value={sortOrder}
+              onChange={(value) => changeSort(value as DealSortOrder)}
+            />
             {hasFilters && (
               <button
                 className="clear-filters-button"

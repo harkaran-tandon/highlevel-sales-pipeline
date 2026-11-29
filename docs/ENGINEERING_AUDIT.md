@@ -71,3 +71,9 @@ These are single local browser observations, not statistically representative pe
 - The integrated browser also exercised an incompatible existing IndexedDB session, showing the explicit recovery screen; storage retry and temporary in-memory mode are available.
 - `npm test` now passes 120 tests across 7 files. The new persistence suite uses an injectable memory implementation; native browser persistence was smoke-tested in the integrated browser.
 - Persistent interrupted bulk recovery and native cross-tab locking are implemented only to the documented snapshot/recovery boundary. Independent browser tabs are not synchronized.
+
+## Manual acceptance follow-up
+
+Manual testing identified frozen interrupted Undo presentation, silent action guards, intermittent dropped-response interpretation, limited target usability, layout shifts, clipped focus rings and inconsistent native select popups. Targeted fixes are documented in [MANUAL_TEST_FIXES.md](./MANUAL_TEST_FIXES.md).
+
+The 44,992-record Undo benchmark, repeated reload Stop/Resume matrix, full targeted-teammate browser matrix and independent assistive-technology verification remain unverified. Native dropdown behavior passed a partial browser smoke check but has not completed the full mouse/keyboard/viewport matrix.

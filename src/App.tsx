@@ -52,6 +52,7 @@ export default function App() {
   const [initializationError, setInitializationError] = useState<string | null>(
     null,
   );
+  const [writerRestricted, setWriterRestricted] = useState(false);
   const simulatorButtonRef = useRef<HTMLButtonElement>(null);
   const shortcutsButtonRef = useRef<HTMLButtonElement>(null);
   const workspaceRef = useRef<PipelineWorkspaceHandle>(null);
@@ -150,7 +151,11 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    void (async () => {
+    let releaseLease: (() => void) | undefined;
+    const leaseHeld = new Promise<void>((resolve) => {
+      releaseLease = resolve;
+    });
+    const initialize = async () => {
       try {
         const stored = await fakePipelineApi.initializePersistence(
           INITIAL_DEALS,
@@ -182,9 +187,34 @@ export default function App() {
           );
         }
       }
-    })();
+    };
+    if ('locks' in navigator) {
+      const acquire = async (retryCount = 0): Promise<void> => {
+        await navigator.locks.request(
+          'highlevel-sales-pipeline-writer',
+          { ifAvailable: true },
+          async (lock) => {
+            if (!lock) {
+              if (retryCount < 2) {
+                await new Promise((resolve) => setTimeout(resolve, 150));
+                if (!cancelled) await acquire(retryCount + 1);
+              } else if (!cancelled) {
+                setWriterRestricted(true);
+              }
+              return;
+            }
+            await initialize();
+            await leaseHeld;
+          },
+        );
+      };
+      void acquire();
+    } else {
+      void initialize();
+    }
     return () => {
       cancelled = true;
+      releaseLease?.();
       pipelineSimulator.stop();
       pipelineStore.getState().disconnect();
     };
@@ -234,7 +264,16 @@ export default function App() {
   if (!initialized) {
     return (
       <main className="initialization-screen" aria-busy={!initializationError}>
-        {initializationError ? (
+        {writerRestricted ? (
+          <section className="initialization-card" role="alert">
+            <h1>Another demo tab is active</h1>
+            <p>
+              This tab cannot safely write persisted demo data while another tab
+              owns the demo session. Close the other tab, or reopen this tab
+              after it is closed.
+            </p>
+          </section>
+        ) : initializationError ? (
           <section className="initialization-card" role="alert">
             <h1>Persistent demo data unavailable</h1>
             <p>{initializationError}</p>

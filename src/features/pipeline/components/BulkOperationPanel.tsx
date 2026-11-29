@@ -282,9 +282,16 @@ export default function BulkOperationPanel() {
         <div className="bulk-operation-heading">
           <div>
             <strong aria-atomic="true" aria-live="polite" role="status">
-              {running
-                ? runningSummary
-                : `Bulk move to ${stageLabel} · ${operation.total.toLocaleString()} selected${operation.phase === 'stopped' ? ' · Stopped' : ''}`}
+              {operation.interrupted
+                ? operation.undoCounts.pending +
+                    operation.undoCounts.processing +
+                    operation.undoCounts.not_processed >
+                  0
+                  ? 'Undo interrupted by page reload'
+                  : 'Bulk operation interrupted by page reload'
+                : running
+                  ? runningSummary
+                  : `Bulk move to ${stageLabel} · ${operation.total.toLocaleString()} selected${operation.phase === 'stopped' ? ' · Stopped' : ''}`}
             </strong>
             <span>
               {running

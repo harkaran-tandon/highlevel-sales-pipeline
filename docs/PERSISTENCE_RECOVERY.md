@@ -32,6 +32,8 @@ An incompatible or unavailable database is surfaced with Retry Storage and Conti
 - Refresh restores committed results through authoritative versions and operation IDs.
 - Refresh does not replay an uncommitted local mutation automatically.
 - Bulk jobs retain their immutable selection snapshot and per-record operation payloads; interrupted work is not restarted automatically.
+- Persisted active bulk phases are reconciled during restoration. They become stopped/interrupted recovery operations, not misleading in-process coordinators.
+- Pending or processing move/Undo records are compared with authoritative versions and stages to confirm success, conflict or not-processed state.
 - Bulk lost responses produce `uncertain` results, which can be reconciled with same-ID replay. Replay does not increment versions again.
 
 ## Reset and multi-tab limits
@@ -39,6 +41,8 @@ An incompatible or unavailable database is surfaced with Retry Storage and Conti
 Reset Demo Data stops teammate activity and store synchronization, clears IndexedDB demo stores, reinitializes the baseline, and starts with default simulator settings. Old asynchronous completions are not allowed to repopulate the reset session.
 
 This implementation does not implement cross-tab collaboration. Independent tabs can open the same database, so supported behavior is one active demo-session writer. IndexedDB persistence is not presented as production multi-user coordination.
+
+The app requests an exclusive Web Lock named `highlevel-sales-pipeline-writer`. When a second tab cannot acquire it, the workspace is restricted rather than allowed to write stale authoritative state. Close the active tab or reopen after it releases the lock.
 
 ## Known limitations
 

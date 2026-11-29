@@ -4,10 +4,11 @@ import { DEAL_STAGE_BY_ID, DEAL_STAGES } from '../constants';
 import { pipelineStore } from '../state/pipelineStore';
 import type { StageUpdateResult } from '../api/apiTypes';
 import type { Deal, DealStage } from '../types';
+import AccessibleSelect from '@/components/ui/AccessibleSelect';
 
 interface DealStageControlProps {
   deal: Deal;
-  stageSelectRef?: (element: HTMLSelectElement | null) => void;
+  stageSelectRef?: (element: HTMLButtonElement | null) => void;
   onFocusReturn?: () => void;
   onSaveResult?: (dealId: string, result: StageUpdateResult | null) => void;
 }
@@ -32,13 +33,18 @@ export function DealStageControl({
   const metadata = DEAL_STAGE_BY_ID.get(stage);
 
   return (
-    <select
-      ref={stageSelectRef}
-      aria-label={`Change stage for ${deal.name}`}
+    <AccessibleSelect
+      ariaLabel={`Change stage for ${deal.name}`}
       className="stage-control"
       disabled={mutation !== undefined}
+      options={DEAL_STAGES.map((item) => ({
+        value: item.id,
+        label: item.label,
+        color: item.barColor,
+      }))}
       tabIndex={-1}
-      style={
+      triggerRefCallback={stageSelectRef}
+      triggerStyle={
         metadata
           ? {
               color: metadata.textColor,
@@ -47,22 +53,15 @@ export function DealStageControl({
             }
           : undefined
       }
-      title={`Change stage for ${deal.name}`}
       value={stage}
-      onChange={(event) => {
+      onChange={(value) => {
         void pipelineStore
           .getState()
-          .saveStage(deal.id, event.currentTarget.value as DealStage)
+          .saveStage(deal.id, value as DealStage)
           .then((result) => onSaveResult?.(deal.id, result));
         onFocusReturn?.();
       }}
-    >
-      {DEAL_STAGES.map((item) => (
-        <option key={item.id} value={item.id}>
-          {item.label}
-        </option>
-      ))}
-    </select>
+    />
   );
 }
 
@@ -73,8 +72,29 @@ export function DealSaveStatus({ deal, onReview }: DealSaveStatusProps) {
   const operation = useStore(pipelineStore, (state) =>
     state.operationMetadata.get(deal.id),
   );
+  const actionFeedback = useStore(pipelineStore, (state) =>
+    state.actionFeedback.get(deal.id),
+  );
 
   if (!mutation) {
+    if (actionFeedback) {
+      return (
+        <span className="save-status-announcement" role="status">
+          <button
+            aria-label={`Action unavailable: ${actionFeedback}`}
+            className="save-status-button is-failed"
+            type="button"
+            onClick={() =>
+              pipelineStore.getState().clearActionFeedback(deal.id)
+            }
+          >
+            <AlertCircle size={13} aria-hidden="true" />
+            {actionFeedback}
+          </button>
+          <span className="sr-only">{actionFeedback}</span>
+        </span>
+      );
+    }
     return (
       <span className="save-status status-idle">
         <Check size={13} aria-hidden="true" />

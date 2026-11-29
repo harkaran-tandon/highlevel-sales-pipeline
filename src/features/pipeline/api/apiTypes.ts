@@ -95,9 +95,12 @@ export interface SimulatorControlsSnapshot {
   conflictNextSaveArmed: boolean;
   dropNextSaveResponseArmed: boolean;
   dropNextBulkResponseArmed: boolean;
+  dropResponseDiagnostic: string | null;
 }
 
 export interface TeammateUpdate {
   deal: Deal;
   event: DealChangedEvent;
+  previousStage: DealStage;
+  previousVersion: number;
 }

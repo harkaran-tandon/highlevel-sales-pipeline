@@ -3,6 +3,8 @@ import { Activity, RotateCcw, UserRound, X } from 'lucide-react';
 import { OWNERS } from '../data/owners';
 import { pipelineSimulator } from '../api/pipelineSimulation';
 import type { NetworkSimulationSettings } from '../api/apiTypes';
+import { fakePipelineApi } from '../api/pipelineSimulation';
+import { DEAL_STAGE_BY_ID } from '../constants';
 
 interface SimulatorPanelProps {
   onClose: () => void;
@@ -31,6 +33,7 @@ export default function SimulatorPanel({
   const [settingsError, setSettingsError] = useState('');
   const [activityError, setActivityError] = useState('');
   const [targetDealId, setTargetDealId] = useState('');
+  const [targetSearch, setTargetSearch] = useState('');
   const networkDraftDirty =
     networkDraft.minimumLatencyMs !== snapshot.network.minimumLatencyMs ||
     networkDraft.maximumLatencyMs !== snapshot.network.maximumLatencyMs ||
@@ -97,6 +100,7 @@ export default function SimulatorPanel({
       setActivityError('Enter an update interval in milliseconds.');
       return;
     }
+
     try {
       pipelineSimulator.setTeammateInterval(teammateIntervalDraft);
       setActivityError('');
@@ -104,6 +108,20 @@ export default function SimulatorPanel({
       setActivityError(getErrorMessage(error));
     }
   }
+
+  const normalizedTargetSearch = targetSearch.trim().toLowerCase();
+  const targetResults = normalizedTargetSearch
+    ? fakePipelineApi
+        .getDeals()
+        .filter(
+          (deal) =>
+            deal.name.toLowerCase().includes(normalizedTargetSearch) ||
+            deal.company.toLowerCase().includes(normalizedTargetSearch) ||
+            deal.id.toLowerCase().includes(normalizedTargetSearch),
+        )
+        .sort((left, right) => left.name.localeCompare(right.name))
+        .slice(0, 8)
+    : [];
 
   return (
     <dialog
@@ -315,18 +333,48 @@ export default function SimulatorPanel({
             </span>
           </label>
           <label className="simulator-inline-field">
-            <span>Target deal ID (optional)</span>
+            <span>Search target deal</span>
             <input
-              aria-label="Target deal ID for manual teammate update"
-              type="text"
-              value={targetDealId}
-              placeholder="Blank selects a random deal"
+              aria-label="Search target deal by name, company or deal ID"
+              type="search"
+              value={targetSearch}
+              placeholder="Name, company or deal ID"
               onChange={(event) => {
+                setTargetSearch(event.currentTarget.value);
                 setActivityError('');
-                setTargetDealId(event.currentTarget.value);
               }}
             />
           </label>
+          {targetResults.length > 0 && (
+            <div className="simulator-target-results" role="listbox">
+              {targetResults.map((deal) => (
+                <button
+                  aria-selected={targetDealId === deal.id}
+                  className="simulator-target-result"
+                  key={deal.id}
+                  role="option"
+                  type="button"
+                  onClick={() => {
+                    setTargetDealId(deal.id);
+                    setTargetSearch(`${deal.name} · ${deal.company}`);
+                    setActivityError('');
+                  }}
+                >
+                  <strong>{deal.name}</strong>
+                  <span>
+                    {deal.company} · {DEAL_STAGE_BY_ID.get(deal.stage)?.label}
+                  </span>
+                  <code>{deal.id}</code>
+                </button>
+              ))}
+            </div>
+          )}
+          {targetSearch && targetResults.length === 0 && (
+            <p className="simulator-help" role="status">
+              No matching deal found. Search again or leave target blank for a
+              random teammate update.
+            </p>
+          )}
           <button
             className="button button-secondary"
             type="button"
@@ -353,6 +401,9 @@ export default function SimulatorPanel({
               {snapshot.network.offline
                 ? ' · workspace will reconcile when online.'
                 : ' · synchronized to the workspace.'}
+              {snapshot.lastTeammateUpdate.previousStage &&
+                snapshot.lastTeammateUpdate.newStage &&
+                ` · ${DEAL_STAGE_BY_ID.get(snapshot.lastTeammateUpdate.previousStage)?.label ?? snapshot.lastTeammateUpdate.previousStage} → ${DEAL_STAGE_BY_ID.get(snapshot.lastTeammateUpdate.newStage)?.label ?? snapshot.lastTeammateUpdate.newStage} · v${snapshot.lastTeammateUpdate.previousVersion} → v${snapshot.lastTeammateUpdate.version}`}
             </p>
           )}
           {activityError && (
@@ -417,8 +468,13 @@ export default function SimulatorPanel({
           <p className="simulator-help">
             Fail-next and conflict controls affect the next eligible table save.
             Fail-next takes precedence if both controls are armed. Response
-            dropping applies only to individual saves, not bulk batches.
+            Individual and bulk response dropping are separately armed controls.
           </p>
+          {snapshot.dropResponseDiagnostic && (
+            <p className="simulator-help" role="status">
+              {snapshot.dropResponseDiagnostic}
+            </p>
+          )}
         </section>
 
         <footer className="simulator-panel-footer">

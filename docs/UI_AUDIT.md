@@ -62,3 +62,18 @@ Hooks violation or a runtime error. It remains unsuppressed, as described in
 Records, save states, teammate activity, and simulator effects are development
 fixtures. Browser checks of these flows verify the local simulation only; they
 do not establish production collaboration or backend behavior.
+
+## Post-11.6 manual-follow-up
+
+- Bulk selection and operation surfaces were moved toward fixed, non-disruptive
+  presentation surfaces. Exact final desktop and mobile visible-row counts need
+  a repeated viewport measurement.
+- A bounded target-deal picker was added to the Simulator.
+- Pipeline filters, sort, bulk destination and individual stage controls now use
+  a custom accessible select component instead of browser-native popup menus.
+- Restored running bulk operations are reconciled into stopped/interrupted
+  recovery states instead of displaying a live coordinator that no longer exists.
+- Visible feedback was added for blocked individual retry and similar mutation
+  guards.
+- Full keyboard focus-ring capture, the 44,992-record Undo benchmark and
+  independent assistive-technology testing remain unverified.

@@ -44,7 +44,7 @@ This register records why work was deferred, its product value, implementation c
 - **Complexity:** High without a real backend; client-only persistence would need coordinated persistence of server records, versions, mutation history, and recovery state.
 - **Risks:** Restoring client state without the matching authoritative version could show unsaved or stale data as committed.
 - **Decision:** Keep persistence deferred until there is a durable authoritative source and a complete recovery contract. Do not persist only the client store.
-- **Status:** Implemented for authoritative changed records, operation outcomes, client recovery state, simulator settings and bulk recovery snapshots using native IndexedDB. Refresh persistence is explicitly unavailable in temporary mode; incompatibility and reset behavior are documented in [PERSISTENCE_RECOVERY.md](./PERSISTENCE_RECOVERY.md).
+- **Status:** Implemented for authoritative changed records, operation outcomes, client recovery state, simulator settings and bulk recovery snapshots using native IndexedDB. Restored bulk states are reconciled rather than presented as active coordinators. Refresh persistence is explicitly unavailable in temporary mode; incompatibility and reset behavior are documented in [PERSISTENCE_RECOVERY.md](./PERSISTENCE_RECOVERY.md).
 
 ## Cross-tab synchronization
 

@@ -158,7 +158,6 @@ export default function MutationReviewDialog({
                   type="button"
                   onClick={() => {
                     void pipelineStore.getState().retry(dealId);
-                    close();
                   }}
                 >
                   {isUncertain

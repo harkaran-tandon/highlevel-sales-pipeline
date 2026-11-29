@@ -89,6 +89,7 @@ export class FakePipelineApi {
   private conflictNextSaveArmed = false;
   private dropNextSaveResponseArmed = false;
   private dropNextBulkResponseArmed = false;
+  private dropResponseDiagnostic: string | null = null;
   private offlineEpoch = 0;
   private persistence: PipelinePersistence | undefined;
   private sessionGeneration = 1;
@@ -245,6 +246,7 @@ export class FakePipelineApi {
       conflictNextSaveArmed: this.conflictNextSaveArmed,
       dropNextSaveResponseArmed: this.dropNextSaveResponseArmed,
       dropNextBulkResponseArmed: this.dropNextBulkResponseArmed,
+      dropResponseDiagnostic: this.dropResponseDiagnostic,
     };
   }
 
@@ -274,11 +276,15 @@ export class FakePipelineApi {
 
   armDropNextSaveResponse(): void {
     this.dropNextSaveResponseArmed = true;
+    this.dropResponseDiagnostic =
+      'Drop-next-save is armed; it applies only to one successful individual stage change.';
     this.emitControlsChanged();
   }
 
   armDropNextBulkResponse(): void {
     this.dropNextBulkResponseArmed = true;
+    this.dropResponseDiagnostic =
+      'Drop-next-bulk is armed; it applies to the next successful batch response.';
     this.emitControlsChanged();
   }
 
@@ -286,6 +292,7 @@ export class FakePipelineApi {
     const operation = this.operations.get(operationId);
     if (!operation || !operation.awaitingConfirmation) return;
     operation.awaitingConfirmation = false;
+    this.dropResponseDiagnostic = `Dropped response reconciled through authoritative event: ${operationId}.`;
     this.touchOperation(operationId, operation);
     this.pruneOperations();
   }
@@ -296,6 +303,7 @@ export class FakePipelineApi {
     this.conflictNextSaveArmed = false;
     this.dropNextSaveResponseArmed = false;
     this.dropNextBulkResponseArmed = false;
+    this.dropResponseDiagnostic = null;
     this.emitControlsChanged();
   }
 
@@ -358,6 +366,7 @@ export class FakePipelineApi {
         if (this.dropNextSaveResponseArmed) {
           this.dropNextSaveResponseArmed = false;
           operation.awaitingConfirmation = true;
+          this.dropResponseDiagnostic = `Save response dropped for ${requestSnapshot.dealId}; confirmation pending or visible through the authoritative event.`;
           this.emitControlsChanged();
           const uncertainResult: Extract<
             StageUpdateResult,
@@ -658,6 +667,8 @@ export class FakePipelineApi {
     return {
       deal: cloneDeal(committed.deal),
       event: this.cloneEvent(committed.event),
+      previousStage: current.stage,
+      previousVersion: current.version,
     };
   }
 

@@ -131,3 +131,15 @@ Items remain unchecked until the complete behavior is implemented and validated.
 - [x] Add Reset Demo Data with confirmation and baseline/history reset behavior.
 - [x] Add injectable persistence and deterministic restoration/reset/lost-response regression tests.
 - [ ] Independently verify cross-browser IndexedDB behavior and assistive-technology compatibility.
+
+## Manual acceptance follow-up
+
+- [x] Reconcile restored bulk snapshots against authoritative deals and convert interrupted coordinators into stopped recovery states.
+- [x] Surface blocked individual Retry reasons and preserve unrelated deal retryability.
+- [x] Add deterministic dropped-response diagnostics for the evaluator.
+- [x] Add bounded Simulator target-deal search.
+- [x] Replace in-flow selection controls and dense operation presentation with fixed non-layout surfaces.
+- [x] Improve focus-visible treatments for metric and dropdown controls.
+- [x] Add a custom accessible dropdown primitive for pipeline, sort, bulk and stage controls.
+- [ ] Complete the 44,992-record Undo browser benchmark.
+- [ ] Complete independent manual dropdown, focus-ring and assistive-technology verification.

@@ -18,6 +18,9 @@ export interface PipelineSimulatorSnapshot extends SimulatorControlsSnapshot {
     dealId: string;
     actorId: string;
     version: number;
+    previousStage?: Deal['stage'];
+    newStage?: Deal['stage'];
+    previousVersion?: number;
   } | null;
 }
 
@@ -149,6 +152,9 @@ export class TeammateSimulator {
       dealId: update.deal.id,
       actorId: update.event.actorId,
       version: update.deal.version,
+      previousStage: update.previousStage,
+      newStage: update.deal.stage,
+      previousVersion: update.previousVersion,
     };
     this.publish();
     return { ...update.deal };

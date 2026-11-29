@@ -54,6 +54,55 @@ function deferred<T>() {
 }
 
 describe('pipeline mutation store', () => {
+  it('restores an interrupted bulk operation without a false running coordinator', async () => {
+    const delay = deferred<void>();
+    const deal = makeDeal({ id: 'OP-RESTORE-BULK' });
+    const api = new FakePipelineApi([deal], OWNERS, {
+      random: () => 0.5,
+      now: () => REFERENCE + 100_000,
+      sleep: () => delay.promise,
+    });
+    api.setNetworkSettings({
+      minimumLatencyMs: 0,
+      maximumLatencyMs: 0,
+      failureProbability: 0,
+      offline: false,
+    });
+    const store = createPipelineStore(api, {
+      createOperationId: createIdFactory(),
+    });
+    const running = store
+      .getState()
+      .startBulk(['OP-RESTORE-BULK'], 'contacted');
+    await Promise.resolve();
+    const operation = store.getState().bulkOperation;
+    expect(operation?.phase).toBe('moving');
+
+    store.getState().reinitializeFromApi();
+    store.getState().restoreRecoveryState({
+      pendingIntentions: {},
+      mutationStates: {},
+      operationMetadata: {},
+      undoHistory: [],
+      bulkOperation: operation
+        ? {
+            ...operation,
+            batches: [...operation.batches.entries()],
+            recordPositions: [...operation.recordPositions.entries()],
+          }
+        : null,
+      savedAt: REFERENCE,
+    });
+
+    const restored = store.getState().bulkOperation;
+    expect(restored?.phase).toBe('stopped');
+    expect(restored?.interrupted).toBe(true);
+    expect(restored?.counts.not_processed).toBe(1);
+
+    delay.resolve();
+    await running;
+  });
+
   it('initializes committed client snapshots from the authoritative API', () => {
     const api = createApi();
     api.simulateTeammateUpdate('OP-STORE-1');
