@@ -8,7 +8,7 @@ The interface is table-first for fast scanning and information density. Sales re
 
 ## Live Demo
 
-**Live deployment:** [Add Vercel URL here](https://YOUR-VERCEL-DEPLOYMENT-URL)
+**Live deployment:** [Live](https://highlevel-sales-pipeline-blond.vercel.app/)
 
 ## Getting Started
 
